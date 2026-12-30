@@ -1,0 +1,73 @@
+import Foundation
+
+enum MapBaseMode: String, Codable, CaseIterable, Sendable {
+    case regular
+    case topo
+    case satellite
+}
+
+/// Per-trail saved state: route points + manual threshold override.
+/// Stored as one JSON dictionary in UserDefaults, keyed by trail id,
+/// mirroring Android's per-trailKey storage.
+struct TrailSavedState: Codable, Sendable {
+    var routePoints: [RoutePoint] = []
+    var thresholdM: Int? = nil
+    /// True once points were stored (even if later cleared), so a
+    /// deliberately cleared list is not re-seeded.
+    var hasStoredPoints: Bool = false
+}
+
+struct AppSettings: Codable, Sendable {
+    var selectedTrailId: String = "int"
+    var baseMode: MapBaseMode = .regular
+    var headingUp: Bool = false
+    var soundOn: Bool = true
+    var vibrateOn: Bool = true
+    var repeatMinutes: Int = 2   // Android Prefs.repeatMin default; 0 = none
+}
+
+enum Persistence {
+    private static let settingsKey = "onthemap.settings.v1"
+    private static let trailsKey = "onthemap.trails.v1"
+    private static let paceKey = "onthemap.paceSession.v1"
+
+    static func loadSettings() -> AppSettings {
+        guard let data = UserDefaults.standard.data(forKey: settingsKey),
+              let decoded = try? JSONDecoder().decode(AppSettings.self, from: data)
+        else { return AppSettings() }
+        return decoded
+    }
+
+    static func saveSettings(_ settings: AppSettings) {
+        if let data = try? JSONEncoder().encode(settings) {
+            UserDefaults.standard.set(data, forKey: settingsKey)
+        }
+    }
+
+    static func loadTrailStates() -> [String: TrailSavedState] {
+        guard let data = UserDefaults.standard.data(forKey: trailsKey),
+              let decoded = try? JSONDecoder().decode(
+                [String: TrailSavedState].self, from: data)
+        else { return [:] }
+        return decoded
+    }
+
+    static func saveTrailStates(_ states: [String: TrailSavedState]) {
+        if let data = try? JSONEncoder().encode(states) {
+            UserDefaults.standard.set(data, forKey: trailsKey)
+        }
+    }
+
+    static func loadPaceSession() -> PaceSession {
+        guard let data = UserDefaults.standard.data(forKey: paceKey),
+              let decoded = try? JSONDecoder().decode(PaceSession.self, from: data)
+        else { return PaceSession() }
+        return decoded
+    }
+
+    static func savePaceSession(_ session: PaceSession) {
+        if let data = try? JSONEncoder().encode(session) {
+            UserDefaults.standard.set(data, forKey: paceKey)
+        }
+    }
+}

@@ -1,0 +1,3 @@
+"CFBundleDisplayName" = "On the Map";
+"NSLocationWhenInUseUsageDescription" = "On the Map uses your precise location while monitoring to measure your deviation from the trail and alert you if you leave it. Location stays on your iPhone.";
+"NSLocationAlwaysAndWhenInUseUsageDescription" = "On the Map needs Always location while monitoring so deviation alerts keep working with the screen off. Location stays on your iPhone and is never sent anywhere.";

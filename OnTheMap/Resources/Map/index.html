@@ -1,0 +1,1654 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>מפה</title>
+<link rel="stylesheet" href="maplibre-gl.css">
+<style>
+  html, body { margin:0; padding:0; height:100%; overflow:hidden; background:#eef1ea;
+    font-family: Roboto, "Noto Sans Hebrew", sans-serif; }
+  #map { position:absolute; inset:0; }
+  .maplibregl-ctrl-attrib { display:none; }
+  #attribution { position:absolute; left:6px; bottom:152px; z-index:5; direction:ltr;
+    font-size:10px; color:#5f6368; background:rgba(255,255,255,.75);
+    padding:1px 5px; border-radius:4px; pointer-events:none; }
+  .blue-dot { width:20px; height:20px; border-radius:50%; background:#1a73e8;
+    border:3.5px solid #ffffff; box-shadow:0 1px 5px rgba(0,0,0,.45); }
+  /* v1.33: last good position while GPS is poor/stale -- dimmed,
+     clearly not current. */
+  .blue-dot.stale { background:#90a4ae; opacity:.55; }
+  /* v1.31: nearest-trail point is a small clean dot, shown only when
+     approaching/deviated (status>=1); on-trail it is hidden. */
+  .trail-dot { width:10px; height:10px; border-radius:50%; background:#d32f2f;
+    border:2px solid #ffffff; box-shadow:0 1px 3px rgba(0,0,0,.4);
+    box-sizing:border-box; }
+  .dev-label { direction:rtl; white-space:nowrap; font-size:13px; font-weight:700;
+    color:#ffffff; padding:2px 9px; border-radius:999px;
+    box-shadow:0 1px 5px rgba(0,0,0,.4); pointer-events:none; }
+  /* v1.24: existing route pins are tappable (info sheet). The wider
+     hit area keeps a 30px pin finger-friendly; map pan/zoom elsewhere
+     is untouched, and the click handler stops propagation so a pin
+     tap is never also a map tap (add-point picking is preserved in
+     Android, which treats a pin tap while picking as that location). */
+  .route-pin { display:flex; flex-direction:column; align-items:center;
+    pointer-events:auto; cursor:pointer; min-width:48px;
+    padding:0 4px 4px; box-sizing:border-box;
+    -webkit-tap-highlight-color:transparent; }
+  .route-pin-dot { width:30px; height:30px; border-radius:50%;
+    border:3px solid #ffffff; box-shadow:0 1px 5px rgba(0,0,0,.5);
+    color:#ffffff; font-size:14px; font-weight:700;
+    display:flex; align-items:center; justify-content:center;
+    box-sizing:border-box; }
+  .route-pin-end { border-color:#37474f; }
+  /* v2.9 full loop: one pin is start AND finish (green start
+     circle with the dark finish border). */
+  .route-pin-loop { border-color:#37474f; }
+  .route-pin-dot svg { display:block; }
+  .search-pin { display:flex; flex-direction:column; align-items:center;
+    pointer-events:none; }
+  .search-pin-dot { width:34px; height:34px; border-radius:50% 50% 50% 4px;
+    transform:rotate(-45deg); background:#6a1b9a; border:3px solid #ffffff;
+    box-shadow:0 2px 8px rgba(0,0,0,.5); box-sizing:border-box;
+    display:flex; align-items:center; justify-content:center; }
+  .search-pin-dot span { transform:rotate(45deg); color:#ffffff;
+    font-size:16px; font-weight:800; line-height:1; }
+  /* v2.5 key points (the user approved keypoint-icons-preview.png):
+     explanation only = white star on a vivid purple circle;
+     explanation + question = same, plus a BIG orange ? badge at
+     the corner. Tappable; the name label shows only close-up
+     (zoom >= 14, toggled in JS), never across the whole country. */
+  .key-pin { display:flex; flex-direction:column; align-items:center;
+    pointer-events:auto; cursor:pointer; min-width:48px;
+    padding:0 4px 4px; box-sizing:border-box;
+    -webkit-tap-highlight-color:transparent; }
+  .key-pin-dot { position:relative; width:34px; height:34px;
+    border-radius:50%; background:#7b2ff7; border:3px solid #ffffff;
+    box-shadow:0 2px 6px rgba(0,0,0,.5); box-sizing:border-box;
+    display:flex; align-items:center; justify-content:center; }
+  .key-pin.key-small .key-pin-dot { width:26px; height:26px;
+    border-width:2.5px; }
+  .key-pin.key-small .key-pin-dot svg { width:15px; height:15px; }
+  .key-q { position:absolute; inset-inline-start:-8px; bottom:-6px;
+    width:21px; height:21px; border-radius:50%; background:#ff9800;
+    border:2.5px solid #ffffff; box-shadow:0 1px 4px rgba(0,0,0,.45);
+    color:#ffffff; font-size:14px; font-weight:800; line-height:1;
+    display:flex; align-items:center; justify-content:center;
+    box-sizing:border-box; }
+  .key-pin.key-small .key-q { width:17px; height:17px; font-size:11px;
+    inset-inline-start:-7px; bottom:-5px; }
+  .key-pin-label { display:none; }
+  .key-pin.key-labelled .key-pin-label { display:block; }
+  .route-pin-label { direction:rtl; white-space:nowrap; font-size:12px;
+    font-weight:700; color:#14261c; background:rgba(255,255,255,.92);
+    padding:1px 7px; border-radius:999px; margin-top:2px;
+    box-shadow:0 1px 4px rgba(0,0,0,.35); max-width:140px;
+    overflow:hidden; text-overflow:ellipsis; }
+</style>
+</head>
+<body>
+<div id="map"></div>
+<div id="attribution">© OpenStreetMap contributors · OpenFreeMap</div>
+<script src="rtl-text-source.js"></script>
+<script src="maplibre-gl.js"></script>
+<script>
+  // iOS bridge shim (Phase 1): the Android page calls window.AndroidMap.*;
+  // on iOS those calls are forwarded to Swift via WKScriptMessageHandler.
+  // The rest of this page is unchanged from the Android app.
+  (function () {
+    function post(type, data) {
+      try {
+        var msg = { type: type };
+        if (data) { for (var k in data) msg[k] = data[k]; }
+        if (window.webkit && window.webkit.messageHandlers
+            && window.webkit.messageHandlers.iosMap) {
+          window.webkit.messageHandlers.iosMap.postMessage(msg);
+        }
+      } catch (e) {}
+    }
+    window.AndroidMap = {
+      onMapReady: function () { post('onMapReady'); },
+      onMapTap: function (lat, lon) { post('onMapTap', { lat: lat, lon: lon }); },
+      onRoutePointTap: function (index) { post('onRoutePointTap', { index: index }); },
+      onFollowChanged: function (follow) { post('onFollowChanged', { follow: !!follow }); },
+      onMapCenter: function (lat, lon, zoom) {
+        post('onMapCenter', { lat: lat, lon: lon, zoom: zoom });
+      },
+      onMapBearing: function (bearing) { post('onMapBearing', { bearing: bearing }); },
+      onTopoTilesError: function () { post('onTopoTilesError'); },
+      onSatelliteTilesError: function () { post('onSatelliteTilesError'); },
+      onPlaceTap: function (id) { post('onPlaceTap', { id: String(id) }); },
+      onKeyPointTap: function (id) { post('onKeyPointTap', { id: String(id) }); }
+    };
+  })();
+</script>
+<script>
+(function () {
+  'use strict';
+  if (window.maplibregl && maplibregl.setRTLTextPlugin) {
+    try {
+      var p = maplibregl.setRTLTextPlugin('rtl-text.js', false);
+      if (p && p.catch) p.catch(function () {});
+    } catch (e) {}
+  }
+
+  var FALLBACK_STYLE = { version: 8, sources: {}, layers: [
+    { id: 'background', type: 'background',
+      paint: { 'background-color': '#eef1ea' } } ] };
+
+  var map = new maplibregl.Map({
+    container: 'map',
+    style: 'style.json',
+    center: [34.946, 32.548],   // Gan HaNadiv area until first fix
+    zoom: 14,
+    minZoom: 2, maxZoom: 19,
+    attributionControl: false,
+    dragRotate: false, pitchWithRotate: false, touchPitch: false,
+    fadeDuration: 0
+  });
+  map.touchZoomRotate.disableRotation();
+  // No +/- buttons: pinch / double-tap / pan gestures only (like parking app).
+  // v1.16: gestures are ALWAYS on, explicitly — nothing in the app may
+  // disable zoom/pan (the user could not zoom in with a far point framed).
+  map.dragPan.enable();
+  map.scrollZoom.enable();
+  map.touchZoomRotate.enable();
+  map.doubleClickZoom.enable();
+  map.keyboard.enable();
+
+  var styleReady = false, fallbackUsed = false;
+  var pendingTrail = null, pendingState = null, lastState = null;
+  var pendingPoints = null, lastPoints = null, routeMarkers = [];
+  // v2.9 route-direction arrows: GeoJSON of the defined segment
+  // path only (start -> finish, or around the full loop).
+  var pendingDirection = null, lastDirection = null;
+  var pendingKeyPoints = null, lastKeyPoints = null, keyMarkers = [];
+  var topoOn = false, topoErrorSent = false;
+  // v1.38: base mode 'regular' | 'topo' | 'satellite' (aerial photo,
+  // Esri World Imagery) — for scouting parking and dirt-road access.
+  var baseMode = 'regular', satelliteErrorSent = false;
+  // v1.15: topo source follows the map centre — Israel Hiking Map inside
+  // Israel, OpenTopoMap elsewhere. 'il' | 'world' (hysteresis, see below).
+  var topoRegion = 'il', topoFadeTimer = null;
+  // v1.15: label language 'he' | 'en' | 'local' | 'he+local'.
+  var mapLang = 'he';
+  // v1.15: places layer raw data (kept so language/zoom can re-render).
+  var lastPlaces = null, placesShownKey = '', placesClickBound = false;
+  var follow = true, firstFit = true, lastCamLat = null, lastCamLon = null;
+  // v1.16: once the user pans/zooms by hand, automatic framing stops
+  // fighting them until they tap recenter. userMoved is set by every
+  // gesture-start event with a real originalEvent (pinch zoom included —
+  // movestart alone missed some pinch paths).
+  // v1.17: do NOT call map.stop() here. the user found zoom stuck on device
+  // after searching Holon; reproduced headless: stop() on zoomstart/
+  // movestart truncates the very pinch/drag gesture that fired it
+  // (3x pinch spread gave +0.22 zoom instead of +1.58, drag barely
+  // moved). MapLibre's own handlers interrupt camera animations when a
+  // gesture begins, and userMoved/follow=false keep fitCamera from
+  // re-framing afterwards — that is enough, no stop() needed.
+  var userMoved = false;
+  var searchMarker = null, pendingSearchJs = null;
+  // v1.35 map orientation (the user’s choice, persisted in Android):
+  // north-up (default) or walking-direction-up. targetBearing is the
+  // compass direction that belongs at the top of the screen (MapLibre
+  // camera bearing); null = no course/compass yet, keep rotation.
+  var headingUp = false, targetBearing = null;
+  // v2.9 manual rotation while PLANNING (not monitoring): the user
+  // rotates the map freely with two fingers to plan; while
+  // monitoring rotation is locked to north-up / heading-up as
+  // before, so a stray twist never fights navigation. Android
+  // pushes the state via window.setManualRotation(bool); a
+  // return-to-north button appears in Android while rotated.
+  var manualRotation = false, manualBearing = 0;
+  var lastNotifiedBearing = null;
+  // While a finger gesture is in flight, orientation updates are
+  // deferred to moveend: a camera animation permanently in flight
+  // swallows pinch/drag gestures (the v1.17 lesson), so live heading
+  // updates are small jumpTo steps, never a rolling easeTo.
+  var gesturing = false, orientationDeferred = false;
+
+  // If the basemap style cannot load (offline first run), fall back to a
+  // blank background so trail line + markers still render.
+  map.on('error', function () {
+    if (!styleReady && !fallbackUsed) {
+      fallbackUsed = true;
+      try { map.setStyle(FALLBACK_STYLE); } catch (e) {}
+    }
+  });
+  setTimeout(function () {
+    if (!styleReady && !fallbackUsed) {
+      fallbackUsed = true;
+      try { map.setStyle(FALLBACK_STYLE); } catch (e) {}
+    }
+  }, 6000);
+
+  function onUserGesture(e) {
+    if (!e || !e.originalEvent) return;
+    gesturing = true;
+    userMoved = true;
+    if (follow) {
+      follow = false;
+      if (window.AndroidMap && AndroidMap.onFollowChanged) {
+        try { AndroidMap.onFollowChanged(false); } catch (err) {}
+      }
+    }
+  }
+  map.on('movestart', onUserGesture);
+  map.on('dragstart', onUserGesture);
+  map.on('zoomstart', onUserGesture);
+  map.on('rotatestart', onUserGesture);
+  map.on('pitchstart', onUserGesture);
+  map.on('moveend', function () {
+    if (!gesturing) return;
+    gesturing = false;
+    if (orientationDeferred) {
+      orientationDeferred = false;
+      applyOrientation(false);
+    }
+  });
+
+  function shortestDelta(target, current) {
+    var d = (target - current) % 360;
+    if (d > 180) d -= 360;
+    if (d < -180) d += 360;
+    return d;
+  }
+
+  // Rotate to targetBearing (0 in north-up) along the shortest arc.
+  // animate=true is only for a mode switch: one gentle ease. Live
+  // updates jump in small smoothed steps from Android.
+  function notifyBearing(force) {
+    var b = map.getBearing();
+    if (!force && lastNotifiedBearing !== null
+        && Math.abs(shortestDelta(b, lastNotifiedBearing)) < 0.5) return;
+    lastNotifiedBearing = b;
+    if (window.AndroidMap && AndroidMap.onMapBearing) {
+      try { AndroidMap.onMapBearing(b); } catch (err) {}
+    }
+  }
+
+  function applyOrientation(animate) {
+    // Planning: the user's manual rotation wins; live north/
+    // heading updates must not fight their two fingers.
+    if (manualRotation && !animate) return;
+    var target = headingUp ? targetBearing : 0;
+    if (target === null || target === undefined) return;
+    if (gesturing && !animate) { orientationDeferred = true; return; }
+    var delta = shortestDelta(target, map.getBearing());
+    if (Math.abs(delta) < 0.4) return;
+    var dest = map.getBearing() + delta;
+    if (animate) {
+      map.easeTo({ bearing: dest, duration: 700, essential: true });
+    } else {
+      map.jumpTo({ bearing: dest });
+    }
+  }
+
+  // Called from Android: setMapOrientation(headingUp, bearingDeg|null,
+  // animate). Bearing is the walking direction (GPS course while
+  // moving, compass while standing); null keeps current rotation.
+  window.setMapOrientation = function (up, bearingDeg, animate) {
+    headingUp = !!up;
+    if (bearingDeg !== null && bearingDeg !== undefined
+        && isFinite(bearingDeg)) {
+      targetBearing = ((bearingDeg % 360) + 360) % 360;
+    }
+    // In planning, a live (non-animated) update only stores the
+    // monitoring preference; an explicit animated toggle is a
+    // deliberate command and overrides the manual rotation.
+    if (manualRotation && !animate) return;
+    applyOrientation(!!animate);
+    if (manualRotation) {
+      manualBearing = headingUp
+        ? (targetBearing === null ? map.getBearing() : targetBearing)
+        : 0;
+    }
+  };
+
+  // v2.9 planning rotation on/off (Android: planning = not
+  // monitoring). Enabling turns on MapLibre two-finger rotation
+  // (touchZoomRotate rotation; pinch zoom and drag pan are the
+  // same handler and keep working). Disabling locks rotation
+  // again; Android then re-applies north-up / heading-up, so
+  // monitoring is never disturbed by a planning twist.
+  window.setManualRotation = function (enabled) {
+    manualRotation = !!enabled;
+    try {
+      if (manualRotation) map.touchZoomRotate.enableRotation();
+      else map.touchZoomRotate.disableRotation();
+    } catch (e) {}
+    if (manualRotation) manualBearing = map.getBearing();
+    notifyBearing(true);
+  };
+  window.getManualRotation = function () { return manualRotation; };
+
+  // Return-to-north (planning button in Android).
+  window.resetNorth = function () {
+    manualBearing = 0;
+    var delta = shortestDelta(0, map.getBearing());
+    map.easeTo({ bearing: map.getBearing() + delta,
+      duration: 500, essential: true });
+  };
+
+  map.on('rotate', function () {
+    if (manualRotation) manualBearing = map.getBearing();
+    notifyBearing(false);
+  });
+  map.on('rotateend', function () {
+    if (manualRotation) manualBearing = map.getBearing();
+    notifyBearing(true);
+  });
+
+  // Bearing every camera move must carry, so follow/framing never
+  // snaps the map back to north while heading-up is on.
+  function cameraBearing() {
+    // Planning: framing/recenter keep the manual rotation.
+    if (manualRotation) return map.getBearing();
+    if (!headingUp || targetBearing === null) return map.getBearing();
+    return map.getBearing() + shortestDelta(targetBearing, map.getBearing());
+  }
+
+  function marker(cls) {
+    var el = document.createElement('div');
+    el.className = cls;
+    return new maplibregl.Marker({ element: el, anchor: 'center' });
+  }
+  var meMarker = marker('blue-dot');
+  var trailMarker = marker('trail-dot');
+  var labelEl = document.createElement('div');
+  labelEl.className = 'dev-label';
+  var labelMarker = new maplibregl.Marker({ element: labelEl, anchor: 'center' });
+  var meOn = false, trailOn = false, labelOn = false;
+
+  function emptyFc() {
+    return { type: 'FeatureCollection', features: [] };
+  }
+
+  function addOverlays() {
+    // v1.12 topographic base layer: Israel Hiking Map Hebrew raster
+    // tiles (non-commercial use invited by the project; updated weekly).
+    // Tiles exist to z16 (verified 2026-12-25); maxzoom 16 makes MapLibre
+    // overzoom the z16 tile beyond that instead of leaving holes.
+    // v1.15: outside Israel, OpenTopoMap raster tiles (worldwide, to z17;
+    // verified 2026-12-25 on Reykjavik z12/z14/z17, HTTP 200 PNG).
+    // Which one shows is decided by the map centre (updateTopoRegion);
+    // crossing the border cross-fades raster-opacity over ~450ms.
+    // Both sit under our overlays so trail/pins/places stay on top.
+    if (!map.getSource('topo-world')) {
+      map.addSource('topo-world', { type: 'raster',
+        tiles: ['https://tile.opentopomap.org/{z}/{x}/{y}.png'],
+        tileSize: 256, minzoom: 0, maxzoom: 17,
+        attribution: 'Map data © OpenStreetMap contributors, SRTM | '
+          + 'Map style © OpenTopoMap (CC-BY-SA)' });
+      map.addLayer({ id: 'topo-world-layer', type: 'raster',
+        source: 'topo-world',
+        layout: { visibility: topoOn && topoRegion === 'world'
+          ? 'visible' : 'none' },
+        paint: { 'raster-opacity': topoRegion === 'world' ? 1 : 0,
+          'raster-opacity-transition': { duration: 450 } } });
+    }
+    if (!map.getSource('topo')) {
+      map.addSource('topo', { type: 'raster',
+        tiles: ['https://israelhiking.osm.org.il/Hebrew/Tiles/{z}/{x}/{y}.png'],
+        tileSize: 256, minzoom: 7, maxzoom: 16,
+        attribution: '© Israel Hiking Map / OpenStreetMap contributors' });
+      map.addLayer({ id: 'topo-layer', type: 'raster', source: 'topo',
+        layout: { visibility: topoOn && topoRegion === 'il'
+          ? 'visible' : 'none' },
+        paint: { 'raster-opacity': topoRegion === 'il' ? 1 : 0,
+          'raster-opacity-transition': { duration: 450 } } });
+    }
+    // v1.38 aerial/satellite base (Esri World Imagery, free with
+    // attribution; Esri tile order is {z}/{y}/{x}). v1.39 quality:
+    // verified live 2026-12-26 at Caesarea — real imagery to z18
+    // (~0.5 m/px at this latitude, the highest the source gives);
+    // z19+ returns an identical placeholder tile everywhere, and
+    // Esri Clarity stops at z17, so z18 is the honest maximum.
+    // Tiles lazy-load online wherever the map is (intercept caches
+    // what was viewed); no route/area download needed just to look.
+    // Sits with the other rasters,
+    // under places/trail/pins so the route stays visible on the photo.
+    if (!map.getSource('satellite')) {
+      map.addSource('satellite', { type: 'raster',
+        tiles: ['https://server.arcgisonline.com/ArcGIS/rest/services/'
+          + 'World_Imagery/MapServer/tile/{z}/{y}/{x}'],
+        tileSize: 256, minzoom: 0, maxzoom: 18,
+        attribution: 'Imagery © Esri, Maxar, Earthstar Geographics' });
+      map.addLayer({ id: 'satellite-layer', type: 'raster',
+        source: 'satellite',
+        layout: { visibility: baseMode === 'satellite'
+          ? 'visible' : 'none' },
+        paint: { 'raster-opacity': 1 } });
+    }
+    // v1.15 places (water/camp/parking/viewpoint/...): above the basemap
+    // and topo raster, below route-access/trail line; route pins and the
+    // location dot are DOM markers and always render above the canvas.
+    addPlaceIcons();
+    if (!map.getSource('places')) {
+      map.addSource('places', { type: 'geojson', data: emptyFc() });
+      // Invisible fat hit-area so a 22px icon is tappable with a finger.
+      map.addLayer({ id: 'places-hit', type: 'circle', source: 'places',
+        paint: { 'circle-radius': 17, 'circle-opacity': 0,
+          'circle-stroke-opacity': 0 } });
+      map.addLayer({ id: 'places-icon', type: 'symbol', source: 'places',
+        layout: { 'icon-image': ['get', 'icon'],
+          'icon-size': ['interpolate', ['linear'], ['zoom'],
+            11, 0.72, 14, 1, 17, 1.15],
+          'icon-allow-overlap': true, 'icon-ignore-placement': true } });
+      // Names only at high zoom; collision declutters dense areas.
+      try {
+        map.addLayer({ id: 'places-label', type: 'symbol', source: 'places',
+          minzoom: 14,
+          layout: { 'text-field': ['get', 'name'],
+            'text-font': ['Noto Sans Regular'], 'text-size': 11.5,
+            'text-anchor': 'top', 'text-offset': [0, 1.05],
+            'text-max-width': 9, 'text-padding': 3,
+            'text-allow-overlap': false, 'text-optional': true },
+          paint: { 'text-color': '#263238',
+            'text-halo-color': 'rgba(255,255,255,0.92)',
+            'text-halo-width': 1.4 } });
+      } catch (e) { /* fallback style has no glyphs: icons still show */ }
+    }
+    if (!placesClickBound) {
+      placesClickBound = true;
+      // v1.15 place tap -> AndroidMap.onPlaceTap(id) (id as string).
+      // Only when Java provides that bridge method; otherwise taps fall
+      // through to the plain map tap, exactly as before. Bound here, not
+      // at script top, so the layer exists when MapLibre queries it.
+      map.on('click', 'places-hit', function (e) {
+        if (!(window.AndroidMap && AndroidMap.onPlaceTap)) return;
+        var f = e.features && e.features[0];
+        if (!f || !f.properties || f.properties.id === undefined) return;
+        try { AndroidMap.onPlaceTap(String(f.properties.id)); }
+        catch (err) {}
+      });
+    }
+    if (!map.getSource('route-access')) {
+      map.addSource('route-access', { type: 'geojson', data: emptyFc() });
+      map.addLayer({ id: 'route-access-line', type: 'line',
+        source: 'route-access',
+        layout: { 'line-cap': 'round' },
+        paint: { 'line-color': '#6a1b9a', 'line-width': 3,
+          'line-dasharray': [1.4, 1.4] } });
+    }
+    if (!map.getSource('key-view')) {
+      map.addSource('key-view', { type: 'geojson', data: emptyFc() });
+      map.addLayer({ id: 'key-view-line', type: 'line', source: 'key-view',
+        layout: { 'line-cap': 'round' },
+        paint: { 'line-color': '#6a1b9a', 'line-width': 2.5,
+          'line-opacity': 0.85, 'line-dasharray': [1.6, 1.6] } });
+    }
+    if (!map.getSource('trail')) {
+      map.addSource('trail', { type: 'geojson', data: emptyFc() });
+      map.addLayer({ id: 'trail-casing', type: 'line', source: 'trail',
+        filter: ['!=', ['get', 'kind'], 'gap'],
+        layout: { 'line-cap': 'round', 'line-join': 'round' },
+        paint: { 'line-color': '#ffffff',
+          'line-width': ['interpolate', ['linear'], ['zoom'], 10, 5, 15, 9, 18, 13],
+          'line-opacity': 0.9 } });
+      map.addLayer({ id: 'trail-line', type: 'line', source: 'trail',
+        filter: ['!=', ['get', 'kind'], 'gap'],
+        layout: { 'line-cap': 'round', 'line-join': 'round' },
+        paint: { 'line-color': window.__trailColor || '#ef6c00',
+          'line-width': ['interpolate', ['linear'], ['zoom'], 10, 3, 15, 5.5, 18, 8] } });
+      // v1.34: dashed estimated completion across a gap in an
+      // imported GPX (separate segments / time-distance jump).
+      map.addLayer({ id: 'trail-gap-line', type: 'line', source: 'trail',
+        filter: ['==', ['get', 'kind'], 'gap'],
+        layout: { 'line-cap': 'round', 'line-join': 'round' },
+        paint: { 'line-color': window.__trailColor || '#ef6c00',
+          'line-width': ['interpolate', ['linear'], ['zoom'], 10, 2.5, 15, 4.5, 18, 6.5],
+          'line-opacity': 0.55, 'line-dasharray': [1.4, 1.4] } });
+    }
+    // v1.26 recorded track line (actual walked path), above the trail.
+    // v1.34: solid = measured; dashed translucent = estimated
+    // completion along the trail across a GPS gap (the user’s idea).
+    if (!map.getSource('recorded')) {
+      map.addSource('recorded', { type: 'geojson', data: emptyFc() });
+      map.addLayer({ id: 'recorded-gap-line', type: 'line', source: 'recorded',
+        filter: ['==', ['get', 'kind'], 'gap'],
+        layout: { 'line-cap': 'round', 'line-join': 'round' },
+        paint: { 'line-color': '#1565c0',
+          'line-width': ['interpolate', ['linear'], ['zoom'], 10, 2.5, 15, 4, 18, 6],
+          'line-opacity': 0.5, 'line-dasharray': [1.4, 1.4] } });
+      // v2.16: white casing + bolder line -- in record mode this
+      // line IS the progress marking and must read at a glance.
+      map.addLayer({ id: 'recorded-casing', type: 'line', source: 'recorded',
+        filter: ['==', ['get', 'kind'], 'solid'],
+        layout: { 'line-cap': 'round', 'line-join': 'round' },
+        paint: { 'line-color': '#ffffff',
+          'line-width': ['interpolate', ['linear'], ['zoom'], 10, 7, 15, 11, 18, 15],
+          'line-opacity': 0.95 } });
+      map.addLayer({ id: 'recorded-line', type: 'line', source: 'recorded',
+        filter: ['==', ['get', 'kind'], 'solid'],
+        layout: { 'line-cap': 'round', 'line-join': 'round' },
+        paint: { 'line-color': '#0d47a1',
+          'line-width': ['interpolate', ['linear'], ['zoom'], 10, 4, 15, 6.5, 18, 9],
+          'line-opacity': 1 } });
+      map.addLayer({ id: 'recorded-start', type: 'circle', source: 'recorded',
+        filter: ['==', ['get', 'kind'], 'start'],
+        paint: { 'circle-radius': 7, 'circle-color': '#2e7d32',
+          'circle-stroke-color': '#ffffff', 'circle-stroke-width': 3 } });
+      map.addLayer({ id: 'recorded-head', type: 'circle', source: 'recorded',
+        filter: ['==', ['get', 'kind'], 'head'],
+        paint: { 'circle-radius': 8, 'circle-color': '#d32f2f',
+          'circle-stroke-color': '#ffffff', 'circle-stroke-width': 3 } });
+    }
+    // v2.9 small direction arrows on the defined segment route:
+    // a MapLibre symbol layer placed along the segment path line
+    // (start -> finish, or around the full loop), chevrons rotated
+    // to the line direction. Separate source from the trail line:
+    // the real trail geometry is drawn exactly as supplied and is
+    // never modified for the arrows (v2.6 rule). No segment
+    // defined = empty source = no invented direction.
+    addRouteArrowIcon();
+    if (!map.getSource('route-direction')) {
+      map.addSource('route-direction',
+        { type: 'geojson', data: emptyFc() });
+      map.addLayer({ id: 'route-direction-arrows', type: 'symbol',
+        source: 'route-direction', minzoom: 11,
+        layout: { 'symbol-placement': 'line',
+          'symbol-spacing': 90,
+          'icon-image': 'route-arrow',
+          'icon-size': ['interpolate', ['linear'], ['zoom'],
+            11, 0.55, 14, 0.8, 17, 1.0],
+          'icon-rotation-alignment': 'map',
+          'icon-pitch-alignment': 'map',
+          'icon-allow-overlap': true,
+          'icon-ignore-placement': true } });
+    }
+    if (!map.getSource('accuracy')) {
+      map.addSource('accuracy', { type: 'geojson', data: emptyFc() });
+      map.addLayer({ id: 'accuracy-fill', type: 'fill', source: 'accuracy',
+        paint: { 'fill-color': '#1a73e8', 'fill-opacity': 0.14 } });
+      map.addLayer({ id: 'accuracy-line', type: 'line', source: 'accuracy',
+        paint: { 'line-color': '#1a73e8', 'line-width': 1.5, 'line-opacity': 0.45 } });
+    }
+    if (!map.getSource('link')) {
+      map.addSource('link', { type: 'geojson', data: emptyFc() });
+      map.addLayer({ id: 'link-line', type: 'line', source: 'link',
+        layout: { 'line-cap': 'round' },
+        paint: { 'line-color': '#d32f2f', 'line-width': 2, 'line-opacity': 0.8,
+          'line-dasharray': [1.6, 1.6] } });
+    }
+  }
+
+  map.on('style.load', function () {
+    styleReady = true;
+    addOverlays();
+    applyMapLanguage();
+    applyBase();
+    if (lastPlaces) renderPlaces(true);
+    if (pendingTrail) { applyTrail(pendingTrail); pendingTrail = null; }
+    if (pendingState) { applyState(pendingState); pendingState = null; }
+    else if (lastState) { applyState(lastState); }
+    if (pendingPoints) { applyPoints(pendingPoints); pendingPoints = null; }
+    else if (lastPoints) { applyPoints(lastPoints); }
+    if (pendingKeyPoints) { applyKeyPoints(pendingKeyPoints); pendingKeyPoints = null; }
+    else if (lastKeyPoints) { applyKeyPoints(lastKeyPoints); }
+    if (lastRecorded) applyRecorded(lastRecorded);
+    if (pendingDirection) { applyDirection(pendingDirection);
+      pendingDirection = null; }
+    else if (lastDirection) { applyDirection(lastDirection); }
+  });
+
+  // Tap -> Android (only acted on while picking a route point).
+  // A tap that hit a place (and was reported above) is not also a map tap.
+  map.on('click', function (e) {
+    if (window.AndroidMap && AndroidMap.onPlaceTap
+        && map.getLayer('places-hit')) {
+      try {
+        if (map.queryRenderedFeatures(e.point,
+            { layers: ['places-hit'] }).length) return;
+      } catch (err) {}
+    }
+    if (window.AndroidMap && AndroidMap.onMapTap) {
+      try { AndroidMap.onMapTap(e.lngLat.lat, e.lngLat.lng); } catch (err) {}
+    }
+  });
+
+  // Centre-based topo source + zoom/viewport places filtering.
+  map.on('move', updateTopoRegion);
+  map.on('zoomend', function () { updateKeyVisibility(); });
+  map.on('moveend', function () {
+    renderPlaces(false);
+    updateKeyVisibility();
+    if (window.AndroidMap && AndroidMap.onMapCenter) {
+      var c = map.getCenter();
+      try { AndroidMap.onMapCenter(c.lat, c.lng, map.getZoom()); } catch (err) {}
+    }
+  });
+
+  // Topo tile failures (offline / no cache): tell Android once per
+  // switch-on so it can show feedback; overlays keep working regardless.
+  map.on('error', function (e) {
+    if (topoOn && !topoErrorSent && e
+        && ((topoRegion === 'il' && e.sourceId === 'topo')
+          || (topoRegion === 'world' && e.sourceId === 'topo-world'))) {
+      topoErrorSent = true;
+      if (window.AndroidMap && AndroidMap.onTopoTilesError) {
+        try { AndroidMap.onTopoTilesError(); } catch (err) {}
+      }
+    }
+    // v1.38: aerial tiles failed (offline, nothing cached for here).
+    if (baseMode === 'satellite' && !satelliteErrorSent && e
+        && e.sourceId === 'satellite') {
+      satelliteErrorSent = true;
+      if (window.AndroidMap && AndroidMap.onSatelliteTilesError) {
+        try { AndroidMap.onSatelliteTilesError(); } catch (err) {}
+      }
+    }
+  });
+
+  // ---- v1.15 topographic mode: Israel vs world, by map centre ----
+  // Core box ~Israel (incl. Golan/Eilat); expanded box adds hysteresis
+  // so panning along the border does not flip-flop between sources.
+  var IL_CORE = { s: 29.45, n: 33.35, w: 34.25, e: 35.90 };
+  var IL_WIDE = { s: 29.20, n: 33.60, w: 34.00, e: 36.15 };
+  function inBox(c, b) {
+    return c.lat >= b.s && c.lat <= b.n && c.lng >= b.w && c.lng <= b.e;
+  }
+  function updateTopoRegion() {
+    var c = map.getCenter();
+    var next = topoRegion;
+    if (topoRegion === 'il' && !inBox(c, IL_WIDE)) next = 'world';
+    else if (topoRegion === 'world' && inBox(c, IL_CORE)) next = 'il';
+    if (next === topoRegion) return;
+    topoRegion = next;
+    topoErrorSent = false;   // new source may fail on its own (offline)
+    if (styleReady) applyTopo(true);
+  }
+
+  function applyTopo(crossFade) {
+    var il = map.getLayer('topo-layer');
+    var world = map.getLayer('topo-world-layer');
+    if (topoFadeTimer) { clearTimeout(topoFadeTimer); topoFadeTimer = null; }
+    if (il && world) {
+      if (!topoOn) {
+        map.setLayoutProperty('topo-layer', 'visibility', 'none');
+        map.setLayoutProperty('topo-world-layer', 'visibility', 'none');
+      } else if (crossFade) {
+        // Both visible briefly, opacities cross (450ms transition set
+        // on the layers); then hide the loser so it stops fetching.
+        map.setLayoutProperty('topo-layer', 'visibility', 'visible');
+        map.setLayoutProperty('topo-world-layer', 'visibility', 'visible');
+        map.setPaintProperty('topo-layer', 'raster-opacity',
+          topoRegion === 'il' ? 1 : 0);
+        map.setPaintProperty('topo-world-layer', 'raster-opacity',
+          topoRegion === 'world' ? 1 : 0);
+        topoFadeTimer = setTimeout(function () {
+          topoFadeTimer = null;
+          if (!topoOn) return;
+          map.setLayoutProperty(
+            topoRegion === 'il' ? 'topo-world-layer' : 'topo-layer',
+            'visibility', 'none');
+        }, 550);
+      } else {
+        map.setPaintProperty('topo-layer', 'raster-opacity',
+          topoRegion === 'il' ? 1 : 0);
+        map.setPaintProperty('topo-world-layer', 'raster-opacity',
+          topoRegion === 'world' ? 1 : 0);
+        map.setLayoutProperty('topo-layer', 'visibility',
+          topoRegion === 'il' ? 'visible' : 'none');
+        map.setLayoutProperty('topo-world-layer', 'visibility',
+          topoRegion === 'world' ? 'visible' : 'none');
+      }
+    }
+    var sat = map.getLayer('satellite-layer');
+    if (sat) {
+      map.setLayoutProperty('satellite-layer', 'visibility',
+        baseMode === 'satellite' ? 'visible' : 'none');
+    }
+    var attr = document.getElementById('attribution');
+    if (attr) {
+      attr.textContent = baseMode === 'satellite'
+        ? 'Imagery © Esri, Maxar, Earthstar Geographics'
+        : !topoOn
+          ? '© OpenStreetMap contributors · OpenFreeMap'
+          : topoRegion === 'il'
+            ? '© Israel Hiking Map / OpenStreetMap contributors'
+            : 'Map data © OpenStreetMap contributors, SRTM | '
+              + 'Map style © OpenTopoMap (CC-BY-SA)';
+    }
+  }
+
+  function applyBase() { applyTopo(false); }
+  // v1.38: window.setBaseMode('regular' | 'topo' | 'satellite').
+  window.setBaseMode = function (mode) {
+    baseMode = (mode === 'topo' || mode === 'satellite')
+      ? mode : 'regular';
+    topoOn = baseMode === 'topo';
+    if (topoOn) topoErrorSent = false;
+    if (baseMode === 'satellite') satelliteErrorSent = false;
+    // v1.39: never overzoom the photo past the source's real z18
+    // (blurry upscale); other bases keep the map's z19.
+    try { map.setMaxZoom(baseMode === 'satellite' ? 18 : 19); }
+    catch (err) {}
+    updateTopoRegion();
+    if (styleReady) applyBase();
+  };
+  window.getBaseMode = function () { return baseMode; };
+  // Existing API (Java calls window.setTopo(true/false)) — unchanged.
+  window.setTopo = function (on) {
+    window.setBaseMode(on ? 'topo' : 'regular');
+  };
+  // Alias accepting true/false, 'on'/'off', 'topo'/'regular'.
+  window.setTopoMode = function (mode) {
+    var on = mode === true || mode === 1 || mode === 'on'
+      || mode === 'topo' || mode === 'topographic';
+    window.setTopo(on);
+  };
+
+  // ---- v1.15 label language ----
+  // Rewrites text-field on every vector-basemap symbol layer whose
+  // expression reads a name:* field (place/road/water/poi labels in
+  // style.json); the road shield (ref) and our places label are left
+  // alone. No style reload — just setLayoutProperty per layer.
+  // Note: in topo mode the raster covers vector labels, so the raster's
+  // own language shows (Hebrew IHM / local OpenTopoMap).
+  function nameFieldExpr(lang) {
+    if (lang === 'en') return ['coalesce', ['get', 'name:en'],
+      ['get', 'name:latin'], ['get', 'name']];
+    if (lang === 'local') return ['coalesce', ['get', 'name'],
+      ['get', 'name:latin'], ['get', 'name:en']];
+    if (lang === 'he+local') return ['case',
+      ['all', ['has', 'name:he'], ['!=', ['get', 'name:he'], ''],
+        ['has', 'name'], ['!=', ['get', 'name:he'], ['get', 'name']]],
+      ['concat', ['get', 'name:he'], ' / ', ['get', 'name']],
+      ['coalesce', ['get', 'name:he'], ['get', 'name'],
+        ['get', 'name:en']]];
+    return ['coalesce', ['get', 'name:he'], ['get', 'name:nonlatin'],
+      ['get', 'name']];   // 'he' — exactly the pre-v1.15 style.json expr
+  }
+  function normalizeLang(lang) {
+    lang = String(lang || 'he').toLowerCase().replace('_', '-');
+    if (lang === 'en' || lang === 'english') return 'en';
+    if (lang === 'local' || lang === 'native') return 'local';
+    if (lang === 'he+local' || lang === 'he-local'
+        || lang === 'hebrew+local') return 'he+local';
+    return 'he';
+  }
+  function applyMapLanguage() {
+    if (!styleReady) return;
+    var style;
+    try { style = map.getStyle(); } catch (e) { return; }
+    if (!style || !style.layers) return;
+    var expr = nameFieldExpr(mapLang);
+    style.layers.forEach(function (layer) {
+      if (layer.type !== 'symbol' || layer.source !== 'openmaptiles') return;
+      var tf = layer.layout && layer.layout['text-field'];
+      if (!tf || JSON.stringify(tf).indexOf('name') < 0) return;
+      try { map.setLayoutProperty(layer.id, 'text-field', expr); }
+      catch (e) {}
+    });
+  }
+  // window.setMapLanguage('he' | 'en' | 'local' | 'he+local')
+  window.setMapLanguage = function (lang) {
+    mapLang = normalizeLang(lang);
+    applyMapLanguage();
+    if (lastPlaces) renderPlaces(true);   // place names follow too
+  };
+  window.getMapLanguage = function () { return mapLang; };
+
+  // ---- v1.15 places layer ----
+  // window.setPlaces(json, lang?)
+  // json: JSON string (or parsed value) — array of places, or a GeoJSON
+  // FeatureCollection. Each place:
+  //   { id, lat, lon (or lng), category (or type/kind),
+  //     name, nameHe, nameEn, nameLocal   (any subset; name_* also ok),
+  //     importance (higher = more important; or rank, 1 = most) }
+  // lang: optional, same values as setMapLanguage; when given it also
+  // sets the basemap label language, so one setting drives both.
+  // Empty array / null clears the layer.
+  var PLACE_CATS = {
+    water:        { color: '#1565c0', glyph: 'drop',
+      keys: ['water', 'drinking_water', 'spring', 'fountain', 'well',
+        'water_point', 'tap'] },
+    camp:         { color: '#2e7d32', glyph: 'tent',
+      keys: ['camp', 'campsite', 'camp_site', 'campground'] },
+    parking:      { color: '#455a64', glyph: 'P',
+      keys: ['parking', 'car_park'] },
+    viewpoint:    { color: '#6a1b9a', glyph: 'eye',
+      keys: ['viewpoint', 'lookout', 'observation'] },
+    peak:         { color: '#5d4037', glyph: 'peak',
+      keys: ['peak', 'summit', 'mountain'] },
+    hut:          { color: '#8d6e00', glyph: 'house',
+      keys: ['hut', 'shelter', 'alpine_hut', 'wilderness_hut', 'refuge'] },
+    lodging:      { color: '#283593', glyph: 'bed',
+      keys: ['lodging', 'hotel', 'hostel', 'guest_house', 'motel',
+        'apartment', 'chalet'] },
+    food:         { color: '#c62828', glyph: 'fork',
+      keys: ['food', 'restaurant', 'cafe', 'fast_food', 'bakery', 'bar',
+        'pub'] },
+    shop:         { color: '#00838f', glyph: 'bag',
+      keys: ['shop', 'supermarket', 'convenience', 'store', 'market',
+        'kiosk'] },
+    toilet:       { color: '#37474f', glyph: 'WC',
+      keys: ['toilet', 'toilets', 'restroom', 'wc'] },
+    picnic:       { color: '#558b2f', glyph: 'tree',
+      keys: ['picnic', 'picnic_site', 'picnic_table', 'park', 'garden'] },
+    info:         { color: '#0277bd', glyph: 'i',
+      keys: ['info', 'information', 'visitor_centre', 'office'] },
+    attraction:   { color: '#8e0000', glyph: 'star',
+      keys: ['attraction', 'museum', 'ruins', 'archaeological_site',
+        'historic', 'monument', 'castle'] },
+    cave:         { color: '#4e342e', glyph: 'cave',
+      keys: ['cave', 'cave_entrance'] },
+    nature:       { color: '#00695c', glyph: 'wave',
+      keys: ['waterfall', 'beach', 'lake', 'river', 'nature',
+        'hot_spring', 'geyser'] },
+    fuel:         { color: '#ef6c00', glyph: 'fuel',
+      keys: ['fuel', 'gas_station', 'charging_station'] },
+    medical:      { color: '#d32f2f', glyph: 'cross',
+      keys: ['medical', 'hospital', 'clinic', 'pharmacy', 'doctor'] },
+    segment:      { color: '#e65100', glyph: 'flag',
+      keys: ['segment', 'segment_boundary'] },
+    site:         { color: '#8e0000', glyph: 'star', keys: ['site'] },
+    settlement:   { color: '#455a64', glyph: 'house',
+      keys: ['settlement', 'village', 'town'] },
+    transport:    { color: '#1565c0', glyph: 'bus',
+      keys: ['transport', 'bus_stop', 'bus_station', 'station',
+        'train_station', 'ferry', 'airport'] }
+  };
+  var PLACE_KEY2CAT = {};
+  Object.keys(PLACE_CATS).forEach(function (cat) {
+    PLACE_CATS[cat].keys.forEach(function (k) { PLACE_KEY2CAT[k] = cat; });
+  });
+  // Default importance when Java sends none: trail essentials first.
+  var PLACE_DEFAULT_IMP = { water: 3, camp: 3, hut: 3, parking: 2,
+    viewpoint: 2, peak: 2, toilet: 2, lodging: 2, food: 1, shop: 1,
+    picnic: 1, info: 1, attraction: 1, nature: 2, fuel: 1,
+    medical: 2, transport: 1, segment: 4, site: 1, settlement: 1, other: 1 };
+
+  function placeCat(raw) {
+    var k = String(raw || '').toLowerCase().replace(/[\s-]+/g, '_');
+    return PLACE_KEY2CAT[k] || 'other';
+  }
+
+  // Small canvas icons: coloured disc, white ring, simple white glyph
+  // (drawn shape or letter — no emoji). 44px at pixelRatio 2 = 22 CSS px.
+  function drawGlyph(ctx, glyph) {
+    ctx.fillStyle = '#ffffff'; ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 3; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    var p = function (pts, close) {
+      ctx.beginPath();
+      pts.forEach(function (pt, i) {
+        if (i === 0) ctx.moveTo(pt[0], pt[1]); else ctx.lineTo(pt[0], pt[1]);
+      });
+      if (close) ctx.closePath();
+      ctx.fill();
+    };
+    switch (glyph) {
+      case 'drop':
+        ctx.beginPath();
+        ctx.moveTo(22, 11);
+        ctx.bezierCurveTo(22, 11, 14.5, 20.5, 14.5, 26);
+        ctx.arc(22, 26, 7.5, Math.PI, 0, true);
+        ctx.bezierCurveTo(29.5, 20.5, 22, 11, 22, 11);
+        ctx.fill(); break;
+      case 'tent':
+        p([[22, 13], [33, 32], [11, 32]], true);
+        ctx.fillStyle = 'rgba(0,0,0,0.28)';
+        p([[22, 21], [27, 32], [17, 32]], true); break;
+      case 'eye':
+        ctx.beginPath();
+        ctx.ellipse(22, 22, 11, 6.5, 0, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = 'rgba(0,0,0,0.45)';
+        ctx.beginPath(); ctx.arc(22, 22, 3.4, 0, Math.PI * 2); ctx.fill();
+        break;
+      case 'peak':
+        p([[9, 32], [20, 14], [25, 22], [28, 18], [35, 32]], true); break;
+      case 'house':
+        p([[11, 23], [22, 12], [33, 23], [30, 23], [30, 33], [14, 33],
+          [14, 23]], true); break;
+      case 'bed':
+        ctx.fillRect(11, 20, 22, 4); ctx.fillRect(11, 16, 3.5, 13);
+        ctx.fillRect(30, 24, 3, 6);
+        ctx.beginPath(); ctx.arc(17.5, 17.5, 3, 0, Math.PI * 2);
+        ctx.fill(); break;
+      case 'fork':
+        ctx.beginPath();
+        ctx.moveTo(17, 11); ctx.lineTo(17, 19);
+        ctx.moveTo(21, 11); ctx.lineTo(21, 19);
+        ctx.moveTo(17, 19); ctx.quadraticCurveTo(19, 23, 19, 26);
+        ctx.lineTo(19, 33);
+        ctx.moveTo(28, 11); ctx.quadraticCurveTo(25.5, 18, 28, 21);
+        ctx.lineTo(28, 33);
+        ctx.stroke(); break;
+      case 'bag':
+        ctx.fillRect(14, 18, 16, 15);
+        ctx.beginPath(); ctx.arc(22, 18, 5, Math.PI, 0); ctx.stroke();
+        break;
+      case 'tree':
+        ctx.beginPath(); ctx.arc(22, 19, 8, 0, Math.PI * 2); ctx.fill();
+        ctx.fillRect(20.5, 25, 3, 8); break;
+      case 'star': {
+        var pts = [];
+        for (var i = 0; i < 10; i++) {
+          var r = i % 2 ? 5 : 11, a = -Math.PI / 2 + i * Math.PI / 5;
+          pts.push([22 + r * Math.cos(a), 22 + r * Math.sin(a)]);
+        }
+        p(pts, true); break;
+      }
+      case 'wave':
+        ctx.beginPath();
+        ctx.moveTo(11, 19);
+        ctx.quadraticCurveTo(16.5, 13, 22, 19);
+        ctx.quadraticCurveTo(27.5, 25, 33, 19);
+        ctx.moveTo(11, 27);
+        ctx.quadraticCurveTo(16.5, 21, 22, 27);
+        ctx.quadraticCurveTo(27.5, 33, 33, 27);
+        ctx.stroke(); break;
+      case 'fuel':
+        ctx.fillRect(14, 12, 13, 21);
+        ctx.fillStyle = 'rgba(0,0,0,0.3)'; ctx.fillRect(17, 15, 7, 6);
+        ctx.strokeStyle = '#ffffff'; ctx.beginPath();
+        ctx.moveTo(27, 18); ctx.lineTo(31, 22); ctx.lineTo(31, 30);
+        ctx.stroke(); break;
+      case 'flag':
+        ctx.fillRect(15, 10, 3, 24);
+        p([[18, 11], [32, 15], [18, 20]], true); break;
+      case 'cross':
+        ctx.fillRect(19, 12, 6, 20); ctx.fillRect(12, 19, 20, 6); break;
+      case 'bus':
+        ctx.fillRect(12, 12, 20, 17);
+        ctx.fillStyle = 'rgba(0,0,0,0.35)'; ctx.fillRect(15, 15, 14, 6);
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath(); ctx.arc(17, 31, 2.8, 0, Math.PI * 2); ctx.fill();
+        ctx.beginPath(); ctx.arc(27, 31, 2.8, 0, Math.PI * 2); ctx.fill();
+        break;
+      case 'cave':
+        ctx.beginPath();
+        ctx.moveTo(12, 33); ctx.lineTo(12, 24);
+        ctx.bezierCurveTo(12, 16, 17, 11, 22, 11);
+        ctx.bezierCurveTo(27, 11, 32, 16, 32, 24);
+        ctx.lineTo(32, 33); ctx.lineTo(27, 33); ctx.lineTo(27, 24);
+        ctx.bezierCurveTo(27, 19, 25, 16, 22, 16);
+        ctx.bezierCurveTo(19, 16, 17, 19, 17, 24);
+        ctx.lineTo(17, 33); ctx.closePath(); ctx.fill(); break;
+      default:   // letters: P, WC, i, and the generic pin dot
+        if (glyph && glyph.length <= 2) {
+          ctx.font = '700 ' + (glyph.length > 1 ? 15 : 21)
+            + 'px Roboto, sans-serif';
+          ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+          ctx.fillText(glyph, 22, 23);
+        } else {
+          ctx.beginPath(); ctx.arc(22, 22, 5, 0, Math.PI * 2); ctx.fill();
+        }
+    }
+  }
+  // White chevron pointing right (+x): with symbol-placement
+  // 'line' MapLibre rotates the icon so +x follows the line
+  // direction, i.e. the chevron points start -> finish. Dark
+  // under-stroke keeps it readable on any trail colour/photo.
+  function addRouteArrowIcon() {
+    if (map.hasImage && map.hasImage('route-arrow')) return;
+    var cv = document.createElement('canvas');
+    cv.width = 36; cv.height = 36;
+    var ctx = cv.getContext('2d');
+    ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(11, 7); ctx.lineTo(25, 18); ctx.lineTo(11, 29);
+    ctx.strokeStyle = 'rgba(0,0,0,0.45)'; ctx.lineWidth = 9;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(11, 7); ctx.lineTo(25, 18); ctx.lineTo(11, 29);
+    ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 5.5;
+    ctx.stroke();
+    try {
+      map.addImage('route-arrow', ctx.getImageData(0, 0, 36, 36),
+        { pixelRatio: 2 });
+    } catch (e) {}
+  }
+  function addPlaceIcons() {
+    Object.keys(PLACE_CATS).concat(['other']).forEach(function (cat) {
+      var id = 'place-' + cat;
+      if (map.hasImage && map.hasImage(id)) return;
+      var def = PLACE_CATS[cat] || { color: '#607d8b', glyph: '' };
+      var cv = document.createElement('canvas');
+      cv.width = 44; cv.height = 44;
+      var ctx = cv.getContext('2d');
+      ctx.beginPath(); ctx.arc(22, 22, 19, 0, Math.PI * 2);
+      ctx.fillStyle = def.color; ctx.fill();
+      ctx.lineWidth = 4; ctx.strokeStyle = '#ffffff'; ctx.stroke();
+      drawGlyph(ctx, def.glyph);
+      try {
+        map.addImage(id, ctx.getImageData(0, 0, 44, 44),
+          { pixelRatio: 2 });
+      } catch (e) {}
+    });
+  }
+
+  function placeName(pl) {
+    var he = pl.nameHe || pl.name_he || pl.he || '';
+    var en = pl.nameEn || pl.name_en || pl.en || '';
+    var local = pl.nameLocal || pl.name_local || pl.local || '';
+    var name = pl.name || '';
+    if (mapLang === 'en') return en || name || local || he;
+    if (mapLang === 'local') return local || name || en || he;
+    if (mapLang === 'he+local') {
+      var loc = local || name;
+      if (he && loc && he !== loc) return he + ' / ' + loc;
+      return he || loc || en;
+    }
+    return he || name || local || en;
+  }
+  function normalizePlaces(data) {
+    var arr = [];
+    if (!data) return arr;
+    if (Array.isArray(data)) arr = data;
+    else if (Array.isArray(data.places)) arr = data.places;
+    else if (data.type === 'FeatureCollection'
+        && Array.isArray(data.features)) {
+      arr = data.features.map(function (f) {
+        var pr = f.properties || {};
+        var co = (f.geometry && f.geometry.coordinates) || [];
+        return { id: pr.id, lat: co[1], lon: co[0],
+          category: pr.category || pr.type || pr.kind,
+          name: pr.name, nameHe: pr.nameHe, nameEn: pr.nameEn,
+          nameLocal: pr.nameLocal,
+          importance: pr.importance, rank: pr.rank };
+      });
+    }
+    return arr.filter(function (pl) {
+      if (!pl) return false;
+      var lat = +pl.lat, lon = +(pl.lon !== undefined ? pl.lon : pl.lng);
+      return isFinite(lat) && isFinite(lon)
+        && Math.abs(lat) <= 90 && Math.abs(lon) <= 180;
+    }).map(function (pl, i) {
+      var cat = placeCat(pl.category || pl.type || pl.kind);
+      var imp = pl.importance !== undefined ? +pl.importance
+        : pl.priority !== undefined ? +pl.priority
+        : pl.rank !== undefined ? Math.max(0, 4 - (+pl.rank))
+        : PLACE_DEFAULT_IMP[cat];
+      if (!isFinite(imp)) imp = PLACE_DEFAULT_IMP[cat];
+      return { id: pl.id !== undefined ? pl.id : i,
+        lat: +pl.lat, lon: +(pl.lon !== undefined ? pl.lon : pl.lng),
+        cat: cat, imp: imp, raw: pl };
+    });
+  }
+
+  // Anti-flood: <z12 only the most important few; z12-14 important or
+  // nearest to centre; z14+ everything in (padded) view. Hard caps by
+  // distance to centre keep a huge list from burying the map.
+  function renderPlaces(force) {
+    if (!styleReady || !map.getSource('places')) return;
+    var places = lastPlaces || [];
+    var zoom = map.getZoom(), c = map.getCenter();
+    var key = places.length + '|' + mapLang + '|'
+      + (zoom < 12 ? 'a' : zoom < 14 ? 'b' : 'c') + '|'
+      + c.lat.toFixed(3) + ',' + c.lng.toFixed(3);
+    if (!force && key === placesShownKey) return;
+    placesShownKey = key;
+    var cosLat = Math.cos(c.lat * Math.PI / 180);
+    var scored = places.map(function (pl) {
+      var dLat = (pl.lat - c.lat) * 111320;
+      var dLon = (pl.lon - c.lng) * 111320 * cosLat;
+      return { pl: pl, dist: Math.sqrt(dLat * dLat + dLon * dLon) };
+    }).sort(function (a, b) { return a.dist - b.dist; });
+    var shown;
+    if (zoom < 12) {
+      shown = scored.filter(function (s) { return s.pl.imp >= 3; })
+        .slice(0, 25);
+    } else if (zoom < 14) {
+      shown = scored.filter(function (s, i) {
+        return s.pl.imp >= 2 || i < 40;
+      }).slice(0, 80);
+    } else {
+      var b = map.getBounds();
+      var padLat = (b.getNorth() - b.getSouth()) * 0.25;
+      var padLon = (b.getEast() - b.getWest()) * 0.25;
+      shown = scored.filter(function (s) {
+        return s.pl.lat >= b.getSouth() - padLat
+          && s.pl.lat <= b.getNorth() + padLat
+          && s.pl.lon >= b.getWest() - padLon
+          && s.pl.lon <= b.getEast() + padLon;
+      }).slice(0, 300);
+    }
+    map.getSource('places').setData({ type: 'FeatureCollection',
+      features: shown.map(function (s) {
+        return { type: 'Feature',
+          geometry: { type: 'Point',
+            coordinates: [s.pl.lon, s.pl.lat] },
+          properties: { id: s.pl.id, category: s.pl.cat,
+            icon: 'place-' + s.pl.cat, name: placeName(s.pl.raw) } };
+      }) });
+  }
+
+  window.setPlaces = function (json, lang) {
+    var data = json;
+    if (typeof json === 'string') {
+      if (!json.trim()) data = [];
+      else { try { data = JSON.parse(json); } catch (e) { return; } }
+    }
+    lastPlaces = normalizePlaces(data);
+    placesShownKey = '';
+    if (lang !== undefined && lang !== null && lang !== '') {
+      mapLang = normalizeLang(lang);
+      applyMapLanguage();
+    }
+    renderPlaces(true);
+  };
+
+  window.focusPoint = function (lat, lon) {
+    follow = false;
+    userMoved = true; // deliberate jump: auto-framing stays off
+    if (window.AndroidMap && AndroidMap.onFollowChanged) {
+      try { AndroidMap.onFollowChanged(false); } catch (err) {}
+    }
+    map.easeTo({ center: [lon, lat], bearing: cameraBearing(),
+      zoom: Math.max(map.getZoom(), 15), duration: 600 });
+  };
+
+  // v1.38: aerial view centred on a point (parking scouting): switch
+  // base to satellite and zoom in close; trail line, route pins and
+  // the point itself stay drawn above the photo. Gestures unchanged.
+  window.focusAerial = function (lat, lon) {
+    window.setBaseMode('satellite');
+    follow = false;
+    userMoved = true;
+    if (window.AndroidMap && AndroidMap.onFollowChanged) {
+      try { AndroidMap.onFollowChanged(false); } catch (err) {}
+    }
+    // v1.39: straight to the source's highest real zoom.
+    map.easeTo({ center: [lon, lat], bearing: cameraBearing(),
+      zoom: Math.max(map.getZoom(), 18), duration: 700 });
+  };
+
+  // v1.16: temporary search-result pin (purple), flown to on selection.
+  window.setSearchPin = function (lat, lon, label) {
+    follow = false;
+    userMoved = true;
+    if (window.AndroidMap && AndroidMap.onFollowChanged) {
+      try { AndroidMap.onFollowChanged(false); } catch (err) {}
+    }
+    if (searchMarker) { searchMarker.remove(); searchMarker = null; }
+    var el = document.createElement('div');
+    el.className = 'search-pin';
+    var dot = document.createElement('div');
+    dot.className = 'search-pin-dot';
+    var glyph = document.createElement('span');
+    glyph.textContent = '?';
+    dot.appendChild(glyph);
+    el.appendChild(dot);
+    if (label) {
+      var lab = document.createElement('div');
+      lab.className = 'route-pin-label';
+      lab.textContent = label;
+      el.appendChild(lab);
+    }
+    searchMarker = new maplibregl.Marker({ element: el, anchor: 'top' })
+      .setLngLat([lon, lat]).addTo(map);
+    map.easeTo({ center: [lon, lat], bearing: cameraBearing(),
+      zoom: Math.max(map.getZoom(), 13), duration: 800 });
+  };
+
+  window.clearSearchPin = function () {
+    if (searchMarker) { searchMarker.remove(); searchMarker = null; }
+  };
+
+  // Route-point pins: [{index,lat,lon,projLat,projLon,exact,label,color,kind,num}]
+  // kind: start = green start circle, white ring + white center dot
+  // (option 3, the user’s choice v1.14); end = white circle with dark
+  // border, checkered flag; mid = blue numbered circle.
+  var START_SVG = '<svg width="20" height="20" viewBox="0 0 24 24">'
+    + '<circle cx="12" cy="12" r="7.6" fill="none" stroke="#ffffff"'
+    + ' stroke-width="2.9"/>'
+    + '<circle cx="12" cy="12" r="3.3" fill="#ffffff"/></svg>';
+  var END_SVG = '<svg width="19" height="19" viewBox="0 0 24 24">'
+    + '<rect x="4" y="3" width="2" height="18" fill="#37474f"/>'
+    + '<rect x="6" y="3" width="4" height="3.5" fill="#111111"/>'
+    + '<rect x="10" y="3" width="4" height="3.5" fill="#ffffff"/>'
+    + '<rect x="14" y="3" width="4" height="3.5" fill="#111111"/>'
+    + '<rect x="6" y="6.5" width="4" height="3.5" fill="#ffffff"/>'
+    + '<rect x="10" y="6.5" width="4" height="3.5" fill="#111111"/>'
+    + '<rect x="14" y="6.5" width="4" height="3.5" fill="#ffffff"/>'
+    + '<rect x="6" y="10" width="4" height="3.5" fill="#111111"/>'
+    + '<rect x="10" y="10" width="4" height="3.5" fill="#ffffff"/>'
+    + '<rect x="14" y="10" width="4" height="3.5" fill="#111111"/></svg>';
+  function applyPoints(pts) {
+    lastPoints = pts;
+    routeMarkers.forEach(function (mk) { mk.remove(); });
+    routeMarkers = [];
+    var accessFeatures = [];
+    (pts || []).forEach(function (pt, i) {
+      var el = document.createElement('div');
+      el.className = 'route-pin';
+      var pinIndex = (typeof pt.index === 'number') ? pt.index : i;
+      el.setAttribute('data-route-index', String(pinIndex));
+      el.setAttribute('role', 'button');
+      el.setAttribute('aria-label', pt.label || (uiHebrew ? 'נקודת מסלול' : 'Route point'));
+      // v1.24: tap on an existing pin -> info sheet in Android.
+      // stopPropagation keeps it from also firing the map click
+      // (which would add a point while picking / do nothing else).
+      el.addEventListener('click', function (e) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (window.AndroidMap && AndroidMap.onRoutePointTap) {
+          try { AndroidMap.onRoutePointTap(pinIndex); } catch (err) {}
+        }
+      });
+      var dot = document.createElement('div');
+      dot.className = 'route-pin-dot'
+        + (pt.kind === 'end' ? ' route-pin-end'
+          : pt.kind === 'loop' ? ' route-pin-loop' : '');
+      dot.style.background = pt.color || '#1565c0';
+      if (pt.kind === 'start' || pt.kind === 'loop') {
+        dot.innerHTML = START_SVG;
+      }
+      else if (pt.kind === 'end') dot.innerHTML = END_SVG;
+      else dot.textContent = pt.num || '';
+      el.appendChild(dot);
+      if (pt.label) {
+        var lab = document.createElement('div');
+        lab.className = 'route-pin-label';
+        lab.textContent = pt.label;
+        el.appendChild(lab);
+      }
+      var mk = new maplibregl.Marker({ element: el, anchor: 'top' })
+        .setLngLat([pt.lon, pt.lat]).addTo(map);
+      routeMarkers.push(mk);
+      if (pt.exact) {
+        accessFeatures.push({ type: 'Feature',
+          geometry: { type: 'LineString',
+            coordinates: [[pt.lon, pt.lat], [pt.projLon, pt.projLat]] } });
+      }
+    });
+    var src = map.getSource('route-access');
+    if (src) src.setData({ type: 'FeatureCollection',
+      features: accessFeatures });
+  }
+
+  var lastRecorded = null;
+  function applyRecorded(data) {
+    var src = map.getSource('recorded');
+    if (!src) return;
+    var features = [];
+    function addLine(coords, kind) {
+      if (coords && coords.length > 1) {
+        features.push({ type: 'Feature', properties: { kind: kind },
+          geometry: { type: 'LineString', coordinates: coords } });
+      }
+    }
+    if (Array.isArray(data)) {
+      addLine(data, 'solid'); // pre-v1.34 payload
+    } else if (data) {
+      (data.segments || []).forEach(function (seg) { addLine(seg, 'solid'); });
+      (data.gaps || []).forEach(function (gap) { addLine(gap, 'gap'); });
+      // v2.16 start/head dots, so progress shows from point one.
+      if (data.start) features.push({ type: 'Feature',
+        properties: { kind: 'start' },
+        geometry: { type: 'Point', coordinates: data.start } });
+      if (data.head) features.push({ type: 'Feature',
+        properties: { kind: 'head' },
+        geometry: { type: 'Point', coordinates: data.head } });
+    }
+    src.setData(features.length
+      ? { type: 'FeatureCollection', features: features } : emptyFc());
+  }
+  // v1.26 recorded track; v1.34 {segments:[...], gaps:[...]} --
+  // solid measured segments, dashed estimated gap completions.
+  window.setRecordedTrack = function (jsonString) {
+    var data;
+    try { data = JSON.parse(jsonString); } catch (e) { return; }
+    lastRecorded = data;
+    if (styleReady) applyRecorded(data);
+  };
+
+  // v2.5 key points. Payload: {segment:bool, points:[{id,lat,lon,
+  // label,q}]} (a bare array is accepted as segment=true). Android
+  // sends ONLY the defined segment's points; with no segment defined
+  // it sends the whole trail's, and then markers stay hidden below
+  // zoom 11 so the country view is never a wall of 84 stars.
+  // v2.14: the default segment is now the WHOLE trail, so that
+  // segment alone put all 84 stars back on the country view (the user
+  // screenshot 27.12). Declutter by screen distance at low zoom in
+  // every mode: keep a star only if it sits far enough (px) from
+  // every star already kept, in trail order, so zooming in reveals
+  // more and a short segment (few points) is never thinned.
+  // Names show only close-up (zoom >= 14). q=true adds the big
+  // orange ? badge (explanation + question); without it the plain
+  // purple star means explanation only.
+  var KEY_SVG = '<svg width="20" height="20" viewBox="0 0 24 24">'
+    + '<path d="M12 2.5l2.9 6 6.6.9-4.8 4.6 1.2 6.5L12 17.4l-5.9 3.1'
+    + ' 1.2-6.5L2.5 9.4l6.6-.9z" fill="#ffffff"/></svg>';
+  var keySegmentDefined = true;
+  // Minimum screen separation (CSS px) between visible key stars.
+  // Country zoom (~7.5) keeps about 7 of the Israel Trail's 84;
+  // each zoom step in reveals more, all of them from zoom 15.
+  function keySeparationPx(z) {
+    if (z < 9) return 84;
+    if (z < 10) return 76;
+    if (z < 11) return 68;
+    if (z < 12) return 60;
+    if (z < 13) return 52;
+    if (z < 14) return 44;
+    if (z < 15) return 36;
+    return 0;
+  }
+  function updateKeyVisibility() {
+    var z = map.getZoom();
+    var show = keySegmentDefined || z >= 11;
+    // A short segment has few points: never thin those, whatever
+    // the zoom (the stars are the segment's whole story).
+    var sep = keyMarkers.length <= 12 ? 0 : keySeparationPx(z);
+    var kept = [];
+    keyMarkers.forEach(function (entry) {
+      var el = entry.mk.getElement();
+      var visible = show;
+      if (visible && sep > 0) {
+        var p = map.project([entry.lon, entry.lat]);
+        for (var i = 0; i < kept.length; i++) {
+          var dx = p.x - kept[i].x, dy = p.y - kept[i].y;
+          if (dx * dx + dy * dy < sep * sep) { visible = false; break; }
+        }
+        if (visible) kept.push(p);
+      }
+      el.style.display = visible ? 'flex' : 'none';
+      el.classList.toggle('key-labelled', z >= 14);
+      el.classList.toggle('key-small', z < 12.5);
+    });
+  }
+  function applyKeyPoints(payload) {
+    var pts = Array.isArray(payload) ? payload
+      : (payload && payload.points) || [];
+    keySegmentDefined = Array.isArray(payload)
+      ? true : !!(payload && payload.segment);
+    lastKeyPoints = payload;
+    // Dashed lines from viewpoint markers to the trail viewpoint.
+    var viewFeatures = [];
+    pts.forEach(function (pt) {
+      if (typeof pt.viewLat === 'number' && typeof pt.viewLon === 'number') {
+        viewFeatures.push({ type: 'Feature',
+          geometry: { type: 'LineString',
+            coordinates: [[pt.lon, pt.lat], [pt.viewLon, pt.viewLat]] } });
+      }
+    });
+    var vsrc = map.getSource('key-view');
+    if (vsrc) vsrc.setData({ type: 'FeatureCollection',
+      features: viewFeatures });
+    keyMarkers.forEach(function (entry) { entry.mk.remove(); });
+    keyMarkers = [];
+    pts.forEach(function (pt) {
+      var el = document.createElement('div');
+      el.className = 'key-pin';
+      el.setAttribute('data-key-id', String(pt.id || ''));
+      el.setAttribute('data-key-q', pt.q ? '1' : '0');
+      el.setAttribute('role', 'button');
+      el.setAttribute('aria-label', pt.label || (uiHebrew ? 'נקודת מפתח' : 'Key point'));
+      el.addEventListener('click', function (e) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (window.AndroidMap && AndroidMap.onKeyPointTap) {
+          try { AndroidMap.onKeyPointTap(String(pt.id || '')); } catch (err) {}
+        }
+      });
+      var dot = document.createElement('div');
+      dot.className = 'key-pin-dot';
+      dot.innerHTML = KEY_SVG;
+      if (pt.q) {
+        var badge = document.createElement('div');
+        badge.className = 'key-q';
+        badge.textContent = '?';
+        dot.appendChild(badge);
+      }
+      el.appendChild(dot);
+      if (pt.label) {
+        var lab = document.createElement('div');
+        lab.className = 'route-pin-label key-pin-label';
+        lab.textContent = pt.label;
+        el.appendChild(lab);
+      }
+      var mk = new maplibregl.Marker({ element: el, anchor: 'top' })
+        .setLngLat([pt.lon, pt.lat]).addTo(map);
+      keyMarkers.push({ mk: mk, lat: pt.lat, lon: pt.lon });
+    });
+    updateKeyVisibility();
+  }
+  window.setKeyPoints = function (jsonString) {
+    var pts;
+    try { pts = JSON.parse(jsonString); } catch (e) { return; }
+    if (!styleReady) { pendingKeyPoints = pts; lastKeyPoints = pts; return; }
+    applyKeyPoints(pts);
+  };
+
+  window.setRoutePoints = function (jsonString) {
+    var pts;
+    try { pts = JSON.parse(jsonString); } catch (e) { return; }
+    if (!styleReady) { pendingPoints = pts; lastPoints = pts; return; }
+    applyPoints(pts);
+  };
+
+  // The real trail geometry is drawn exactly as supplied.
+  // the user clarified (v2.6) that only the route drawn in the app
+  // icon should be gently winding; the map line must stay the
+  // original geometry, identical to the calculation geometry.
+  function applyTrail(gj) {
+    var src = map.getSource('trail');
+    if (src) src.setData(gj);
+  }
+
+  // v2.0 per-trail colour: recolours the trail line and its dashed
+  // gap completions; remembered across style reloads.
+  window.setTrailColor = function (hex) {
+    if (!/^#[0-9a-fA-F]{6}$/.test(hex || '')) return;
+    window.__trailColor = hex;
+    if (map.getLayer('trail-line')) {
+      map.setPaintProperty('trail-line', 'line-color', hex);
+    }
+    if (map.getLayer('trail-gap-line')) {
+      map.setPaintProperty('trail-gap-line', 'line-color', hex);
+    }
+  };
+
+  // v2.9 segment direction arrows: GeoJSON LineString of the
+  // computed segment path in walking direction (or empty
+  // FeatureCollection when no segment is defined).
+  function applyDirection(gj) {
+    var src = map.getSource('route-direction');
+    if (src) src.setData(gj);
+  }
+  window.setRouteDirection = function (geoJsonString) {
+    var gj;
+    try { gj = JSON.parse(geoJsonString); } catch (e) { return; }
+    lastDirection = gj;
+    if (!styleReady) { pendingDirection = gj; return; }
+    applyDirection(gj);
+  };
+
+  // Called from Android with a GeoJSON string (active library trail).
+  window.setTrail = function (geoJsonString) {
+    var gj;
+    try { gj = JSON.parse(geoJsonString); } catch (e) { return; }
+    if (!styleReady) { pendingTrail = gj; return; }
+    applyTrail(gj);
+  };
+
+  function accuracyPolygon(lat, lon, accM) {
+    if (!(accM > 3)) return emptyFc();
+    var pts = [], latR = accM / 111320,
+        lonR = accM / (111320 * Math.cos(lat * Math.PI / 180));
+    for (var i = 0; i <= 48; i++) {
+      var a = i / 48 * Math.PI * 2;
+      pts.push([lon + Math.cos(a) * lonR, lat + Math.sin(a) * latR]);
+    }
+    return { type: 'Feature', geometry: { type: 'Polygon', coordinates: [pts] } };
+  }
+
+  // v1.37: interface language follows the system language;
+  // Android pushes it via window.setUiLanguage(hebrew).
+  var uiHebrew = true;
+  window.setUiLanguage = function (hebrew) {
+    uiHebrew = !!hebrew;
+    document.documentElement.lang = uiHebrew ? 'he' : 'en';
+    document.documentElement.dir = uiHebrew ? 'rtl' : 'ltr';
+    if (lastState) applyState(lastState);
+  };
+
+  function formatDev(m) {
+    // v1.30: isolate the number so RTL never reorders it.
+    if (!uiHebrew) {
+      if (m >= 1000) return (m / 1000).toFixed(m >= 10000 ? 0 : 1)
+          + ' km from trail';
+      return Math.round(m) + ' m from trail';
+    }
+    if (m >= 1000) return '\u2066' + (m / 1000).toFixed(m >= 10000 ? 0 : 1)
+        + '\u2069 ק״מ מהשביל';
+    return '\u2066' + Math.round(m) + '\u2069 מטר מהשביל';
+  }
+
+  function movedEnough(lat, lon) {
+    if (lastCamLat === null) return true;
+    var dLat = (lat - lastCamLat) * 111320;
+    var dLon = (lon - lastCamLon) * 111320 * Math.cos(lat * Math.PI / 180);
+    return Math.sqrt(dLat * dLat + dLon * dLon) > 15;
+  }
+
+  function fitCamera(s, force) {
+    if (userMoved && !force) return; // never fight a manual pan/zoom
+    if (!follow && !force) return;
+    if (!force && !firstFit && !movedEnough(s.lat, s.lon)) return;
+    lastCamLat = s.lat; lastCamLon = s.lon;
+    if (s.deviationM > 60) {
+      // Off trail: frame both me and the nearest trail point.
+      // v1.17: only re-frame when a point actually leaves the visible
+      // area. Re-running fitBounds on every location update kept a
+      // camera animation permanently in flight, and MapLibre gestures
+      // starting during that animation were swallowed — the user could not
+      // pan/zoom at all in the initial state (12 km off trail, framed).
+      // Measured headless: pinch during continuous re-framing changed
+      // zoom by 0.00; with containment it zooms normally.
+      if (!firstFit && !force) {
+        var vb = map.getBounds();
+        var padLat = (vb.getNorth() - vb.getSouth()) * 0.12;
+        var padLon = (vb.getEast() - vb.getWest()) * 0.12;
+        var inside = function (lat, lon) {
+          return lat > vb.getSouth() + padLat && lat < vb.getNorth() - padLat
+            && lon > vb.getWest() + padLon && lon < vb.getEast() - padLon;
+        };
+        if (inside(s.lat, s.lon) && inside(s.nearLat, s.nearLon)) return;
+      }
+      var b = new maplibregl.LngLatBounds();
+      b.extend([s.lon, s.lat]); b.extend([s.nearLon, s.nearLat]);
+      map.fitBounds(b, { padding: 80, maxZoom: 16.5, bearing: cameraBearing(),
+        duration: firstFit ? 0 : 600 });
+    } else if (firstFit) {
+      map.jumpTo({ center: [s.lon, s.lat], zoom: 16,
+        bearing: cameraBearing() });
+    } else {
+      // On trail: follow me, keep the zoom the user chose. Only move
+      // when I drift out of the central half of the screen, so a camera
+      // animation is not permanently in flight eating gestures (v1.17).
+      var fb = map.getBounds();
+      var fPadLat = (fb.getNorth() - fb.getSouth()) * 0.25;
+      var fPadLon = (fb.getEast() - fb.getWest()) * 0.25;
+      if (force || s.lat < fb.getSouth() + fPadLat
+          || s.lat > fb.getNorth() - fPadLat
+          || s.lon < fb.getWest() + fPadLon
+          || s.lon > fb.getEast() - fPadLon) {
+        map.easeTo({ center: [s.lon, s.lat], bearing: cameraBearing(),
+          duration: 600 });
+      }
+    }
+    firstFit = false;
+  }
+
+  function applyState(s) {
+    lastState = s;
+    meMarker.setLngLat([s.lon, s.lat]);
+    if (!meOn) { meMarker.addTo(map); meOn = true; }
+    // v1.33 searching: dim the last good dot, hide nearest dot /
+    // link / accuracy circle (the huge circle was the field bug),
+    // label says searching with last raw accuracy, camera stays.
+    meMarker.getElement().classList.toggle('stale', !!s.searching);
+    if (s.searching) {
+      if (trailOn) { trailMarker.remove(); trailOn = false; }
+      var lk = map.getSource('link'); if (lk) lk.setData(emptyFc());
+      var ac = map.getSource('accuracy'); if (ac) ac.setData(emptyFc());
+      labelEl.textContent = uiHebrew
+        ? 'מחפש מיקום מדויק…' + (s.rawAccuracyM > 0
+            ? ' דיוק \u2066' + Math.round(s.rawAccuracyM) + '\u2069 מ׳' : '')
+        : 'Searching for accurate location…' + (s.rawAccuracyM > 0
+            ? ' accuracy ' + Math.round(s.rawAccuracyM) + ' m' : '');
+      labelEl.style.background = '#ef6c00';
+      labelMarker.setLngLat([s.lon, s.lat]);
+      if (!labelOn) { labelMarker.addTo(map); labelOn = true; }
+      return;
+    }
+    trailMarker.setLngLat([s.nearLon, s.nearLat]);
+    // v1.31: hide the nearest-point dot while on-trail (status 0);
+    // it only matters when approaching or deviated.
+    if (s.status >= 1) {
+      if (!trailOn) { trailMarker.addTo(map); trailOn = true; }
+    } else if (trailOn) { trailMarker.remove(); trailOn = false; }
+
+    var link = map.getSource('link');
+    if (link) link.setData(s.status >= 1 && s.deviationM > 8
+      ? { type: 'Feature', geometry: { type: 'LineString',
+          coordinates: [[s.lon, s.lat], [s.nearLon, s.nearLat]] } }
+      : emptyFc());
+    var acc = map.getSource('accuracy');
+    if (acc) acc.setData(accuracyPolygon(s.lat, s.lon, s.accuracyM));
+
+    if (s.deviationM > 25) {
+      labelEl.textContent = formatDev(s.deviationM);
+      labelEl.style.background =
+        s.status === 2 ? '#c62828' : s.status === 1 ? '#ef6c00' : '#2e7d32';
+      labelMarker.setLngLat([(s.lon + s.nearLon) / 2, (s.lat + s.nearLat) / 2]);
+      if (!labelOn) { labelMarker.addTo(map); labelOn = true; }
+    } else if (labelOn) {
+      labelMarker.remove(); labelOn = false;
+    }
+    fitCamera(s, false);
+  }
+
+  // Called from Android: setState(lat, lon, nearLat, nearLon, accM,
+  // devM, status, searching, rawAccuracyM) -- v1.33 searching flag.
+  window.setState = function (lat, lon, nearLat, nearLon, accM, devM,
+      status, searching, rawAccuracyM) {
+    var s = { lat: lat, lon: lon, nearLat: nearLat, nearLon: nearLon,
+              accuracyM: accM, deviationM: devM, status: status,
+              searching: !!searching, rawAccuracyM: rawAccuracyM };
+    if (!styleReady) { pendingState = s; lastState = s; return; }
+    applyState(s);
+  };
+
+  // v2.16 record-a-new-trail: entering/starting/returning must
+  // put the camera on me at walking zoom. Before, firstFit was
+  // already spent on the planning preview and a manual pan set
+  // userMoved, so the recorded line drew off-screen or at
+  // country zoom and the user saw no progress marking at all.
+  window.focusRecording = function (lat, lon) {
+    follow = true; userMoved = false; firstFit = false;
+    lastCamLat = lat; lastCamLon = lon;
+    map.easeTo({ center: [lon, lat],
+      zoom: Math.max(map.getZoom(), 16),
+      bearing: cameraBearing(), duration: 500 });
+  };
+
+  // iOS Phase 1 addition: frame a whole trail before any GPS fix
+  // (Android framed via its last-known-location preview instead).
+  window.fitTrailBounds = function (minLat, minLon, maxLat, maxLon) {
+    try {
+      var b = new maplibregl.LngLatBounds();
+      b.extend([minLon, minLat]); b.extend([maxLon, maxLat]);
+      map.fitBounds(b, { padding: 40, duration: 0 });
+    } catch (e) {}
+  };
+
+  window.recenter = function () {
+    follow = true;
+    userMoved = false;
+    if (window.AndroidMap && AndroidMap.onFollowChanged) {
+      try { AndroidMap.onFollowChanged(true); } catch (e) {}
+    }
+    if (lastState) fitCamera(lastState, true);
+  };
+
+  if (window.AndroidMap && AndroidMap.onMapReady) {
+    try { AndroidMap.onMapReady(); } catch (e) {}
+  }
+})();
+</script>
+</body>
+</html>
