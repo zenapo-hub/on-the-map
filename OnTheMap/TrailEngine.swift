@@ -180,8 +180,14 @@ struct Nearest: Sendable {
 /// no alternative-side / full-loop routing (Phase 2). Shortest graph
 /// route between two projections is faithful.
 final class TrailGeometry {
-    let trail: BuiltinTrail
+    /// Built-in trail this geometry came from, nil for imported /
+    /// recorded trails (Phase 2 library).
+    let trail: BuiltinTrail?
     private(set) var polylines: [[Coord]] = []
+    /// Elevation per geometry point, aligned [polyline][point];
+    /// nil where unknown. Built-ins load the bundled *_elev.txt
+    /// assets; imported GPX carries <ele> values.
+    private(set) var elevations: [[Double?]] = []
     private(set) var pointCount: Int = 0
     private(set) var lengthKm: Double = 0
     private(set) var bounds: (minLat: Double, maxLat: Double,
@@ -198,11 +204,63 @@ final class TrailGeometry {
     init(trail: BuiltinTrail) {
         self.trail = trail
         load()
+        loadElevations()
         buildIndex()
         buildGraph()
     }
 
+    /// Imported / recorded trail geometry (Phase 2 library).
+    init(polylines: [[Coord]], elevations: [[Double?]] = []) {
+        self.trail = nil
+        self.polylines = polylines.filter { $0.count >= 2 }
+        if elevations.count == polylines.count {
+            // Keep alignment with the filtered polylines.
+            var kept: [[Double?]] = []
+            for (i, line) in polylines.enumerated() where line.count >= 2 {
+                kept.append(elevations[i])
+            }
+            self.elevations = kept
+        }
+        buildIndex()
+        buildGraph()
+    }
+
+    var hasElevation: Bool {
+        elevations.contains { line in line.contains { $0 != nil } }
+    }
+
+    /// Bundled elevation asset: one value (or blank) per geometry
+    /// point, blank line between polylines, aligned with load().
+    private func loadElevations() {
+        guard let trail, let asset = trail.elevationAsset else { return }
+        let base = (asset as NSString).deletingPathExtension
+        guard let url = Bundle.main.url(forResource: base, withExtension: "txt",
+                                        subdirectory: "Trails"),
+              let text = try? String(contentsOf: url, encoding: .utf8) else {
+            return
+        }
+        var parsed: [[Double?]] = []
+        var current: [Double?] = []
+        func flush() {
+            if !current.isEmpty { parsed.append(current) }
+            current = []
+        }
+        for rawLine in text.split(separator: "\n", omittingEmptySubsequences: false) {
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            if line.isEmpty { flush(); continue }
+            current.append(Double(line))
+        }
+        flush()
+        // Accept only when segment/point alignment matches geometry;
+        // a mismatch means no elevation rather than wrong elevation.
+        guard parsed.count == polylines.count,
+              zip(parsed, polylines).allSatisfy({ $0.count == $1.count })
+        else { return }
+        elevations = parsed
+    }
+
     private func load() {
+        guard let trail else { return }
         let base = (trail.assetFile as NSString).deletingPathExtension
         guard let url = Bundle.main.url(forResource: base, withExtension: "txt",
                                         subdirectory: "Trails"),

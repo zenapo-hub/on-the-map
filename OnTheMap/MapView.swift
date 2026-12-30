@@ -4,11 +4,13 @@ import WebKit
 /// Bundled MapLibre GL JS map (same page/assets as Android) in a
 /// WKWebView. The bundled Map folder is served through a custom
 /// appmap:// URL scheme handler (not file://), so the page has a real
-/// origin and MapLibre can fetch style.json, start its worker and load
-/// https tiles/glyphs like a normal web page. Native -> JS uses the
-/// page's window.* API; JS -> native goes through the
-/// window.AndroidMap shim injected into index.html, which posts to the
-/// "iosMap" script message handler.
+/// origin and MapLibre can fetch style.json and start its worker.
+/// Tile/TileJSON/glyph requests to the known tile hosts are rewritten
+/// by the page's transformRequest to appmap://map/tiles/<encoded URL>
+/// and served by TileStore (offline cache/areas, else fetch-through).
+/// Native -> JS uses the page's window.* API; JS -> native goes
+/// through the window.AndroidMap shim injected into index.html, which
+/// posts to the "iosMap" script message handler.
 struct TrailMapView: UIViewRepresentable {
     @ObservedObject var model: AppModel
 
@@ -22,7 +24,7 @@ struct TrailMapView: UIViewRepresentable {
                                                 name: "iosMap")
         configuration.setURLSchemeHandler(MapSchemeHandler(),
                                           forURLScheme: "appmap")
-        configuration.applicationNameForUserAgent = "AlHamapaApp/0.1.0"
+        configuration.applicationNameForUserAgent = "AlHamapaApp/0.2.0"
         let webView = WKWebView(frame: .zero, configuration: configuration)
         webView.navigationDelegate = context.coordinator
         webView.isOpaque = false
@@ -37,8 +39,9 @@ struct TrailMapView: UIViewRepresentable {
         // Relative references in the page (maplibre-gl.js/css,
         // rtl-text-source.js, style.json, rtl-text.js) resolve against
         // appmap://map/ and are served from the bundled Map folder by
-        // MapSchemeHandler. Remote tiles/glyphs are https (no ATS
-        // exception needed).
+        // MapSchemeHandler; rewritten tile requests resolve to
+        // appmap://map/tiles/… and are served by TileStore, which
+        // fetches https itself (no ATS exception needed).
         if let indexURL = URL(string: "appmap://map/index.html") {
             webView.load(URLRequest(url: indexURL))
         }
@@ -72,6 +75,10 @@ struct TrailMapView: UIViewRepresentable {
         private var lastHeadingUp: Bool?
         private var lastOrientationBearing: Double?
         private var lastStateSignature: String?
+        private var lastPlacesSignature: String?
+        private var lastKeyPointsSignature: String?
+        private var lastRecordedTrackSignature: String?
+        private var lastTrailColorSignature: String?
         private var lastRecenterCounter = 0
         private var lastFitCounter = 0
         private var lastResetNorthCounter = 0
@@ -118,12 +125,16 @@ struct TrailMapView: UIViewRepresentable {
                 evaluate("window.setMapLanguage(\(Self.quoted(L10n.isHebrew ? "he" : "en")))")
             }
 
-            if lastTrailId != model.trail.id {
-                lastTrailId = model.trail.id
+            if lastTrailId != model.activeTrailId {
+                lastTrailId = model.activeTrailId
                 lastPinsSignature = nil
                 lastDirectionSignature = nil
+                // Per-trail overlays re-push for the new trail below.
+                lastPlacesSignature = nil
+                lastKeyPointsSignature = nil
+                lastRecordedTrackSignature = nil
+                lastTrailColorSignature = nil
                 evaluate("window.setTrail(\(Self.quoted(model.geometry.geoJSONString())))")
-                evaluate("window.setTrailColor(\"#ef6c00\")")
                 if !model.monitoring, let bounds = model.geometry.bounds {
                     evaluate(String(
                         format: "window.fitTrailBounds(%.6f,%.6f,%.6f,%.6f)",
@@ -145,7 +156,7 @@ struct TrailMapView: UIViewRepresentable {
             // Route pins
             let pinsSignature = model.routePoints
                 .map { "\($0.lat),\($0.lon),\($0.name)" }
-                .joined(separator: "|") + "#" + model.trail.id
+                .joined(separator: "|") + "#" + model.activeTrailId
             if lastPinsSignature != pinsSignature {
                 lastPinsSignature = pinsSignature
                 evaluate("window.setRoutePoints(\(Self.quoted(routePinsJSON())))")
@@ -153,7 +164,7 @@ struct TrailMapView: UIViewRepresentable {
 
             // Route direction arrows (computed segment path)
             let directionSignature = model.computedRoute
-                .map { "\(model.trail.id):\($0.totalM):\($0.points.count)" } ?? "none"
+                .map { "\(model.activeTrailId):\($0.totalM):\($0.points.count)" } ?? "none"
             if lastDirectionSignature != directionSignature {
                 lastDirectionSignature = directionSignature
                 let geoJSON: String
@@ -163,6 +174,43 @@ struct TrailMapView: UIViewRepresentable {
                     geoJSON = "{\"type\":\"FeatureCollection\",\"features\":[]}"
                 }
                 evaluate("window.setRouteDirection(\(Self.quoted(geoJSON)))")
+            }
+
+            // Phase 2a overlays. Empty string from the model means
+            // clear; setKeyPoints/setRecordedTrack JSON.parse their
+            // argument, so clear is sent as "[]" (setPlaces would
+            // accept "" too, but "[]" is uniform and explicit).
+            let placesJSON = model.placesJSON.isEmpty ? "[]" : model.placesJSON
+            let placesLang = L10n.isHebrew ? "he" : "en"
+            let placesSignature = placesJSON + "#" + placesLang
+            if lastPlacesSignature != placesSignature {
+                lastPlacesSignature = placesSignature
+                evaluate("window.setPlaces(\(Self.quoted(placesJSON)),"
+                         + "\(Self.quoted(placesLang)))")
+            }
+
+            let keyPointsJSON = model.keyPointsJSON.isEmpty
+                ? "[]" : model.keyPointsJSON
+            if lastKeyPointsSignature != keyPointsJSON {
+                lastKeyPointsSignature = keyPointsJSON
+                evaluate("window.setKeyPoints(\(Self.quoted(keyPointsJSON)))")
+            }
+
+            let recordedTrackJSON = model.recordedTrackJSON.isEmpty
+                ? "[]" : model.recordedTrackJSON
+            if lastRecordedTrackSignature != recordedTrackJSON {
+                lastRecordedTrackSignature = recordedTrackJSON
+                evaluate("window.setRecordedTrack("
+                         + "\(Self.quoted(recordedTrackJSON)))")
+            }
+
+            // Per-trail colour; the JS side ignores a non-#rrggbb
+            // value, so an empty model value simply leaves the
+            // page's current colour until a real one is pushed.
+            if lastTrailColorSignature != model.trailColorHex {
+                lastTrailColorSignature = model.trailColorHex
+                evaluate("window.setTrailColor("
+                         + "\(Self.quoted(model.trailColorHex)))")
             }
 
             // User state (position, deviation line, accuracy)
@@ -266,6 +314,10 @@ struct TrailMapView: UIViewRepresentable {
             let lon = (body["lon"] as? NSNumber)?.doubleValue
             let follow = (body["follow"] as? NSNumber)?.boolValue
             let bearing = (body["bearing"] as? NSNumber)?.doubleValue
+            // Place/key-point ids arrive as strings (the shim coerces
+            // with String(id)); tolerate a numeric id anyway.
+            let tapId = (body["id"] as? String)
+                ?? (body["id"] as? NSNumber).map { "\($0)" }
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 switch type {
@@ -280,6 +332,10 @@ struct TrailMapView: UIViewRepresentable {
                     self.lastManualRotation = nil
                     self.lastHeadingUp = nil
                     self.lastStateSignature = nil
+                    self.lastPlacesSignature = nil
+                    self.lastKeyPointsSignature = nil
+                    self.lastRecordedTrackSignature = nil
+                    self.lastTrailColorSignature = nil
                     self.languagePushed = false
                     self.pushState(from: self.model)
                 case "onMapTap":
@@ -298,9 +354,16 @@ struct TrailMapView: UIViewRepresentable {
                     self.model.tileError(topo: true)
                 case "onSatelliteTilesError":
                     self.model.tileError(topo: false)
+                case "onPlaceTap":
+                    if let tapId {
+                        self.model.placeTapped(id: tapId)
+                    }
+                case "onKeyPointTap":
+                    if let tapId {
+                        self.model.keyPointTapped(id: tapId)
+                    }
                 default:
-                    // onRoutePointTap / onPlaceTap / onKeyPointTap /
-                    // onMapCenter: no Phase 1 action.
+                    // onRoutePointTap / onMapCenter: no action yet.
                     break
                 }
             }
@@ -323,11 +386,28 @@ struct TrailMapView: UIViewRepresentable {
     }
 }
 
-/// Serves the bundled Map folder over appmap://map/<file>. Only the
-/// known map files are served; anything else fails. This gives the
-/// page a real origin (unlike file://), which MapLibre needs to fetch
-/// style.json and run its worker in WKWebView.
-final class MapSchemeHandler: NSObject, WKURLSchemeHandler {
+/// Serves appmap:// URLs for the map page:
+///   - appmap://map/<file>: the bundled Map folder (only the known
+///     map files; anything else fails). This gives the page a real
+///     origin (unlike file://), which MapLibre needs to fetch
+///     style.json and run its worker in WKWebView.
+///   - appmap://map/tiles/<percent-encoded original URL>: tile /
+///     TileJSON / glyph requests rewritten by the page's
+///     transformRequest, served asynchronously by TileStore
+///     (offline cache/areas first, else fetch-through). Same host as
+///     the page, so the requests stay same-origin.
+///
+/// WKURLSchemeTask lifecycle: after WebKit calls stop, calling
+/// didReceive/didFinish/didFailWithError crashes. Tile loads are
+/// async, so each in-flight tile task is wrapped in a TileTaskBox
+/// whose lock serializes delivery against stop: stop marks the box
+/// stopped (and cancels the fetch) under the lock, delivery checks
+/// the flag and calls the task methods while holding the lock, so
+/// no delivery can start after stop has returned. Handler callbacks
+/// arrive on arbitrary queues; all shared state is lock-guarded,
+/// hence `@unchecked Sendable`.
+final class MapSchemeHandler: NSObject, WKURLSchemeHandler,
+                              @unchecked Sendable {
     private static let mimeTypes: [String: String] = [
         "index.html": "text/html",
         "style.json": "application/json",
@@ -339,16 +419,47 @@ final class MapSchemeHandler: NSObject, WKURLSchemeHandler {
         "LICENSE-rtl-text.md": "text/plain",
     ]
 
+    private let lock = NSLock()
+    private var tileTasks: [ObjectIdentifier: TileTaskBox] = [:]
+
     func webView(_ webView: WKWebView, start urlSchemeTask: WKURLSchemeTask) {
-        let fileName = urlSchemeTask.request.url?.lastPathComponent ?? ""
+        guard let requestURL = urlSchemeTask.request.url else {
+            urlSchemeTask.didFailWithError(URLError(.badURL))
+            return
+        }
+        let encodedPath = URLComponents(url: requestURL,
+                                        resolvingAgainstBaseURL: false)?
+            .percentEncodedPath ?? requestURL.path
+        if encodedPath.hasPrefix("/tiles/") {
+            startTileTask(urlSchemeTask, requestURL: requestURL,
+                          encodedPath: encodedPath)
+        } else {
+            serveBundledFile(urlSchemeTask, requestURL: requestURL)
+        }
+    }
+
+    func webView(_ webView: WKWebView, stop urlSchemeTask: WKURLSchemeTask) {
+        lock.lock()
+        let box = tileTasks.removeValue(
+            forKey: ObjectIdentifier(urlSchemeTask as AnyObject))
+        lock.unlock()
+        // Bundled-file loads are synchronous and already finished;
+        // only tile tasks need stopping/cancelling.
+        box?.stop()
+    }
+
+    // MARK: Bundled files (synchronous, as Phase 1)
+
+    private func serveBundledFile(_ urlSchemeTask: WKURLSchemeTask,
+                                  requestURL: URL) {
+        let fileName = requestURL.lastPathComponent
         let name = fileName.isEmpty ? "index.html" : fileName
         let base = (name as NSString).deletingPathExtension
         let ext = (name as NSString).pathExtension
         guard let mime = Self.mimeTypes[name],
               let url = Bundle.main.url(forResource: base, withExtension: ext,
                                         subdirectory: "Map"),
-              let data = try? Data(contentsOf: url),
-              let requestURL = urlSchemeTask.request.url else {
+              let data = try? Data(contentsOf: url) else {
             urlSchemeTask.didFailWithError(URLError(.fileDoesNotExist))
             return
         }
@@ -365,7 +476,109 @@ final class MapSchemeHandler: NSObject, WKURLSchemeHandler {
         urlSchemeTask.didFinish()
     }
 
-    func webView(_ webView: WKWebView, stop urlSchemeTask: WKURLSchemeTask) {
-        // Loads are synchronous and tiny; nothing to cancel.
+    // MARK: Tiles (async via TileStore)
+
+    private func startTileTask(_ urlSchemeTask: WKURLSchemeTask,
+                               requestURL: URL, encodedPath: String) {
+        // "/tiles/<percent-encoded original URL>": strip the prefix
+        // and percent-decode exactly once, restoring the original
+        // URL (including its own %-escapes, e.g. glyph fontstacks).
+        let encoded = String(encodedPath.dropFirst("/tiles/".count))
+        guard let decoded = encoded.removingPercentEncoding,
+              let remoteURL = URL(string: decoded),
+              TileStore.isAllowedRemoteURL(remoteURL) else {
+            urlSchemeTask.didFailWithError(URLError(.badURL))
+            return
+        }
+        let box = TileTaskBox(task: urlSchemeTask)
+        let key = ObjectIdentifier(urlSchemeTask as AnyObject)
+        lock.lock()
+        tileTasks[key] = box
+        lock.unlock()
+        let task = Task { [weak self] in
+            let result = await TileStore.shared.data(forRemoteURL: remoteURL)
+            if let result {
+                let response = HTTPURLResponse(
+                    url: requestURL, statusCode: 200, httpVersion: "HTTP/1.1",
+                    headerFields: [
+                        "Content-Type": result.contentType,
+                        "Content-Length": "\(result.data.count)",
+                        "Cache-Control": "no-cache",
+                        // Same-origin by construction; harmless belt
+                        // and braces if the page origin ever changes.
+                        "Access-Control-Allow-Origin": "*",
+                    ])
+                    ?? URLResponse(url: requestURL,
+                                   mimeType: result.contentType,
+                                   expectedContentLength: result.data.count,
+                                   textEncodingName: nil)
+                box.deliver(response: response, data: result.data)
+            } else {
+                box.fail(URLError(.cannotLoadFromNetwork))
+            }
+            self?.forgetTileTask(box)
+        }
+        box.attach(task)
+    }
+
+    private func forgetTileTask(_ box: TileTaskBox) {
+        lock.lock()
+        let keys = tileTasks.filter { $0.value === box }.map(\.key)
+        for key in keys {
+            tileTasks.removeValue(forKey: key)
+        }
+        lock.unlock()
+    }
+
+    /// One in-flight tile scheme task. All state under `lock`;
+    /// delivery holds the lock across the WKURLSchemeTask calls so
+    /// stop() cannot interleave between the stopped check and the
+    /// calls (didReceive after stop crashes in WebKit).
+    private final class TileTaskBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private let task: WKURLSchemeTask
+        private var fetchTask: Task<Void, Never>?
+        private var stopped = false
+        private var finished = false
+
+        init(task: WKURLSchemeTask) {
+            self.task = task
+        }
+
+        /// Record the fetch task; cancel it at once if stop already
+        /// arrived before it was attached.
+        func attach(_ fetchTask: Task<Void, Never>) {
+            lock.lock()
+            self.fetchTask = fetchTask
+            let shouldCancel = stopped
+            lock.unlock()
+            if shouldCancel { fetchTask.cancel() }
+        }
+
+        func stop() {
+            lock.lock()
+            stopped = true
+            let fetchTask = self.fetchTask
+            lock.unlock()
+            fetchTask?.cancel()
+        }
+
+        func deliver(response: URLResponse, data: Data) {
+            lock.lock()
+            defer { lock.unlock() }
+            guard !stopped, !finished else { return }
+            finished = true
+            task.didReceive(response)
+            task.didReceive(data)
+            task.didFinish()
+        }
+
+        func fail(_ error: Error) {
+            lock.lock()
+            defer { lock.unlock() }
+            guard !stopped, !finished else { return }
+            finished = true
+            task.didFailWithError(error)
+        }
     }
 }

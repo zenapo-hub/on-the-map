@@ -136,9 +136,45 @@
     { id: 'background', type: 'background',
       paint: { 'background-color': '#eef1ea' } } ] };
 
+  // iOS offline maps (Phase 2a): rewrite tile/TileJSON/glyph requests
+  // to the known tile hosts onto the appmap:// scheme handler, which
+  // serves them from the on-device TileStore (dynamic cache +
+  // downloaded areas) or fetches and caches them. The rewritten URL
+  // is appmap://map/tiles/<percent-encoded original URL> — same host
+  // as this page (appmap://map/index.html), so requests stay
+  // same-origin and no CORS is involved. Everything else (the
+  // bundled style.json, rtl-text plugin, any other host/path) is
+  // returned untouched. Swift re-checks the same allowlist before
+  // fetching, so this list and TileStore.isAllowedRemoteURL must
+  // stay in sync.
+  function rewriteTileUrl(url) {
+    var m = /^(https?):\/\/([^\/]+)(\/[^?#]*)?/.exec(url || '');
+    if (!m) return url;
+    var host = m[2].toLowerCase();
+    var path = m[3] || '/';
+    var known = false;
+    if (host === 'tiles.openfreemap.org') {
+      // TileJSON (/planet), vector tiles (/planet/…), glyphs (/fonts/…)
+      known = path === '/planet' || path.indexOf('/planet/') === 0
+        || path.indexOf('/fonts/') === 0;
+    } else if (host === 'israelhiking.osm.org.il') {
+      known = path.indexOf('/Hebrew/Tiles/') === 0;
+    } else if (host === 'tile.opentopomap.org') {
+      known = /^\/\d+\/\d+\/\d+\.png$/.test(path);
+    } else if (host === 'server.arcgisonline.com') {
+      known = path.indexOf(
+        '/ArcGIS/rest/services/World_Imagery/MapServer/tile/') === 0;
+    }
+    if (!known) return url;
+    return 'appmap://map/tiles/' + encodeURIComponent(url);
+  }
+
   var map = new maplibregl.Map({
     container: 'map',
     style: 'style.json',
+    transformRequest: function (url, resourceType) {
+      return { url: rewriteTileUrl(url) };
+    },
     center: [34.946, 32.548],   // Gan HaNadiv area until first fix
     zoom: 14,
     minZoom: 2, maxZoom: 19,

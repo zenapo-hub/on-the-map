@@ -15,6 +15,9 @@ struct TrailSavedState: Codable, Sendable {
     /// True once points were stored (even if later cleared), so a
     /// deliberately cleared list is not re-seeded.
     var hasStoredPoints: Bool = false
+    /// Per-trail line colour (Phase 2); nil = default orange.
+    /// Optional so Phase 1 saved JSON still decodes.
+    var colorHex: String? = nil
 }
 
 struct AppSettings: Codable, Sendable {
@@ -24,6 +27,39 @@ struct AppSettings: Codable, Sendable {
     var soundOn: Bool = true
     var vibrateOn: Bool = true
     var repeatMinutes: Int = 2   // Android Prefs.repeatMin default; 0 = none
+    // Phase 2a additions. Decoded with decodeIfPresent below so
+    // Phase 1 saved settings (without these keys) survive upgrade.
+    var showPlaces: Bool = true
+    var showKeyPoints: Bool = true
+    var recordTrack: Bool = true
+
+    init() {}
+
+    private enum CodingKeys: String, CodingKey {
+        case selectedTrailId, baseMode, headingUp, soundOn, vibrateOn
+        case repeatMinutes, showPlaces, showKeyPoints, recordTrack
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        selectedTrailId = try c.decodeIfPresent(String.self,
+            forKey: .selectedTrailId) ?? "int"
+        baseMode = try c.decodeIfPresent(MapBaseMode.self,
+            forKey: .baseMode) ?? .regular
+        headingUp = try c.decodeIfPresent(Bool.self,
+            forKey: .headingUp) ?? false
+        soundOn = try c.decodeIfPresent(Bool.self, forKey: .soundOn) ?? true
+        vibrateOn = try c.decodeIfPresent(Bool.self,
+            forKey: .vibrateOn) ?? true
+        repeatMinutes = try c.decodeIfPresent(Int.self,
+            forKey: .repeatMinutes) ?? 2
+        showPlaces = try c.decodeIfPresent(Bool.self,
+            forKey: .showPlaces) ?? true
+        showKeyPoints = try c.decodeIfPresent(Bool.self,
+            forKey: .showKeyPoints) ?? true
+        recordTrack = try c.decodeIfPresent(Bool.self,
+            forKey: .recordTrack) ?? true
+    }
 }
 
 enum Persistence {

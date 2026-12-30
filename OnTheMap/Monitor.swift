@@ -1,4 +1,5 @@
 import Foundation
+import Combine
 import CoreLocation
 import UserNotifications
 import AVFoundation
@@ -14,6 +15,7 @@ struct RawFix: Sendable {
     var time: Date
     var courseDeg: Double = -1
     var speedMps: Double = -1
+    var altitudeM: Double? = nil   // CLLocation.altitude, for recording
     var coord: Coord { Coord(lat: lat, lon: lon) }
 }
 
@@ -182,8 +184,20 @@ enum MonitorStatus: Int, Sendable {
 final class AppModel: NSObject, ObservableObject {
     // Settings + trail selection
     @Published var settings: AppSettings
+    /// Active built-in trail, or the last built-in when a library
+    /// (imported/recorded) trail is active. Use activeTrailId /
+    /// activeTrailName for display and persistence keys.
     @Published private(set) var trail: BuiltinTrail
+    @Published private(set) var libraryTrail: LibraryTrail?
     @Published private(set) var geometry: TrailGeometry
+    let library = LibraryStore()
+    let recorder = TrackRecorder()
+
+    var activeTrailId: String { libraryTrail?.id ?? trail.id }
+    var activeTrailName: String {
+        libraryTrail?.name ?? trail.name(hebrew: L10n.isHebrew)
+    }
+    var isBuiltinActive: Bool { libraryTrail == nil }
     @Published private(set) var routePoints: [RoutePoint] = []
     @Published private(set) var computedRoute: ComputedRoute?
     @Published var thresholdM: Int = ActivityDefaults.defaultThresholdM
@@ -216,6 +230,28 @@ final class AppModel: NSObject, ObservableObject {
     @Published private(set) var authorizationStatus: CLAuthorizationStatus = .notDetermined
     @Published private(set) var notificationsAuthorized = false
     /// Incremented to ask the map to recenter / fit / reset north.
+    // Phase 2a: places / key points / recording / offline
+    @Published private(set) var places: [TrailPlace] = []
+    @Published private(set) var keyPoints: [KeyPoint] = []
+    @Published var placesJSON: String = ""
+    @Published var keyPointsJSON: String = ""
+    @Published var recordedTrackJSON: String = ""
+    @Published var trailColorHex: String = TrailColors.defaultHex
+    @Published var selectedPlace: TrailPlace?
+    @Published var selectedKeyPoint: KeyPoint?
+    @Published private(set) var recordings: [RecordingMeta] = []
+    @Published private(set) var viewingRecordingId: String?
+    @Published private(set) var offlineAreas: [TileStore.Area] = []
+    @Published private(set) var dynamicCacheBytes: Int64 = 0
+    @Published private(set) var downloadProgress: (done: Int, total: Int)?
+    @Published var pendingImport: PendingImport?
+
+    struct PendingImport: Identifiable {
+        let id = UUID()
+        var parsed: Gpx.Parsed
+        var suggestedName: String
+    }
+
     @Published private(set) var recenterCounter = 0
     @Published private(set) var fitTrailCounter = 0
     @Published private(set) var resetNorthCounter = 0
@@ -250,6 +286,24 @@ final class AppModel: NSObject, ObservableObject {
         trail = initialTrail
         geometry = TrailGeometry(trail: initialTrail)
         super.init()
+        // Phase 2a: restore a library trail selection if that was
+        // active; unknown/deleted id falls back to the built-in above.
+        if let lib = library.trail(id: loadedSettings.selectedTrailId),
+           let loaded = library.loadGeometry(for: lib) {
+            libraryTrail = lib
+            geometry = TrailGeometry(polylines: loaded.polylines,
+                                     elevations: loaded.elevations)
+        } else if BuiltinTrail.all.contains(where: {
+            $0.id == loadedSettings.selectedTrailId
+        }) == false {
+            settings.selectedTrailId = initialTrail.id
+            Persistence.saveSettings(settings)
+        }
+        recordings = recorder.listRecordings()
+        refreshOfflineState()
+        libraryCancellable = library.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }
         locationManager.delegate = self
         locationManager.desiredAccuracy = kCLLocationAccuracyBest
         locationManager.distanceFilter = 3
@@ -259,15 +313,18 @@ final class AppModel: NSObject, ObservableObject {
         authorizationStatus = locationManager.authorizationStatus
         UNUserNotificationCenter.current().delegate = self
         loadTrailState()
+        loadAnnotations()
         refreshNotificationAuthorization()
     }
 
     // MARK: Trail + route state
 
     private func loadTrailState() {
-        let saved = trailStates[trail.id] ?? TrailSavedState()
+        let saved = trailStates[activeTrailId] ?? TrailSavedState()
         routePoints = saved.routePoints
         thresholdM = saved.thresholdM ?? ActivityDefaults.defaultThresholdM
+        trailColorHex = libraryTrail?.colorHex
+            ?? saved.colorHex ?? TrailColors.defaultHex
         recomputeRoute()
         if !monitoring {
             snapshot = computedRoute.map { PaceEngine.staticSnapshot(route: $0) }
@@ -276,12 +333,14 @@ final class AppModel: NSObject, ObservableObject {
     }
 
     private func saveTrailState() {
-        var saved = trailStates[trail.id] ?? TrailSavedState()
+        var saved = trailStates[activeTrailId] ?? TrailSavedState()
         saved.routePoints = routePoints
         saved.hasStoredPoints = true
         saved.thresholdM = thresholdM == ActivityDefaults.defaultThresholdM
             ? nil : thresholdM
-        trailStates[trail.id] = saved
+        saved.colorHex = trailColorHex == TrailColors.defaultHex
+            ? nil : trailColorHex
+        trailStates[activeTrailId] = saved
         Persistence.saveTrailStates(trailStates)
     }
 
@@ -290,25 +349,371 @@ final class AppModel: NSObject, ObservableObject {
         if let route = computedRoute {
             routePoints = route.points
         }
+        refreshAnnotationJSON()
     }
 
     func selectTrail(_ newTrail: BuiltinTrail) {
-        if newTrail.id == trail.id { return }
+        if libraryTrail == nil, newTrail.id == trail.id { return }
         if monitoring {
             showBanner(L10n.stopMonitoringToChangeTrail)
             return
         }
         trail = newTrail
+        libraryTrail = nil
         geometry = TrailGeometry(trail: newTrail)
-        settings.selectedTrailId = newTrail.id
+        finishTrailSwitch(id: newTrail.id)
+    }
+
+    func selectLibraryTrail(_ lib: LibraryTrail) {
+        if lib.id == activeTrailId { return }
+        if monitoring {
+            showBanner(L10n.stopMonitoringToChangeTrail)
+            return
+        }
+        guard let loaded = library.loadGeometry(for: lib) else {
+            showBanner(L10n.t("לא הצלחתי לטעון את השביל",
+                              "Could not load the trail"))
+            return
+        }
+        libraryTrail = lib
+        geometry = TrailGeometry(polylines: loaded.polylines,
+                                 elevations: loaded.elevations)
+        finishTrailSwitch(id: lib.id)
+    }
+
+    private func finishTrailSwitch(id: String) {
+        settings.selectedTrailId = id
         Persistence.saveSettings(settings)
         hasFix = false
         fixCoord = nil
         deviationM = .nan
         nearestCoord = nil
         status = .onTrail
+        selectedPlace = nil
+        selectedKeyPoint = nil
+        viewingRecordingId = nil
+        recordedTrackJSON = ""
         loadTrailState()
+        loadAnnotations()
         fitTrailCounter += 1
+    }
+
+    func setTrailColor(_ hex: String) {
+        trailColorHex = TrailColors.normalize(hex)
+        if let lib = libraryTrail {
+            _ = library.setColor(id: lib.id, colorHex: trailColorHex)
+            libraryTrail = library.trail(id: lib.id)
+        }
+        saveTrailState()
+    }
+
+    func renameLibraryTrail(id: String, name: String) {
+        if library.rename(id: id, name: name), id == activeTrailId {
+            libraryTrail = library.trail(id: id)
+        }
+    }
+
+    func deleteLibraryTrail(id: String) {
+        let wasActive = id == activeTrailId
+        _ = library.delete(id: id)
+        if wasActive {
+            libraryTrail = nil
+            geometry = TrailGeometry(trail: trail)
+            finishTrailSwitch(id: trail.id)
+        }
+    }
+
+    // MARK: Places / key points (Phase 2a)
+
+    private func loadAnnotations() {
+        if libraryTrail == nil {
+            places = TrailAnnotation.annotatingAlongTrail(
+                PlacesLoader.load(builtinId: trail.id), geometry: geometry)
+            keyPoints = TrailAnnotation.annotatingViewCoords(
+                TrailAnnotation.annotatingAlongTrail(
+                    KeyPointsLoader.load(builtinId: trail.id),
+                    geometry: geometry),
+                geometry: geometry)
+        } else {
+            // Imported trails: places fetching is Phase 2b (Android
+            // loads them online via Overpass); key points come from
+            // GPX waypoints on import in a later phase.
+            places = []
+            keyPoints = []
+        }
+        refreshAnnotationJSON()
+    }
+
+    func refreshAnnotationJSON() {
+        if settings.showPlaces, !places.isEmpty {
+            if let route = computedRoute,
+               let annotator = TrailAnnotation.RouteAnnotator(
+                   geometry: geometry, route: route) {
+                let annotated = TrailAnnotation.annotatingSegmentProgress(
+                    places, annotator: annotator)
+                placesJSON = PlacesMapJSON.string(annotated.filter {
+                    guard let p = $0.segmentProgressM else { return false }
+                    return p >= -500 && p <= route.totalM + 500
+                })
+            } else {
+                placesJSON = PlacesMapJSON.string(places)
+            }
+        } else {
+            placesJSON = ""
+        }
+        if settings.showKeyPoints, !keyPoints.isEmpty {
+            if let route = computedRoute,
+               let annotator = TrailAnnotation.RouteAnnotator(
+                   geometry: geometry, route: route) {
+                let annotated = TrailAnnotation.annotatingSegmentProgress(
+                    keyPoints, annotator: annotator)
+                keyPointsJSON = KeyPointsMapJSON.string(
+                    annotated.filter {
+                        guard let p = $0.segmentProgressM else { return false }
+                        return p >= -300 && p <= route.totalM + 300
+                    }, segmentDefined: true)
+            } else {
+                keyPointsJSON = KeyPointsMapJSON.string(
+                    keyPoints, segmentDefined: false)
+            }
+        } else {
+            keyPointsJSON = ""
+        }
+    }
+
+    func placeTapped(id: String) {
+        selectedPlace = places.first(where: { $0.id == id })
+    }
+
+    func keyPointTapped(id: String) {
+        selectedKeyPoint = keyPoints.first(where: { $0.id == id })
+    }
+
+    func setShowPlaces(_ on: Bool) {
+        settings.showPlaces = on
+        Persistence.saveSettings(settings)
+        refreshAnnotationJSON()
+    }
+
+    func setShowKeyPoints(_ on: Bool) {
+        settings.showKeyPoints = on
+        Persistence.saveSettings(settings)
+        refreshAnnotationJSON()
+    }
+
+    func setRecordTrack(_ on: Bool) {
+        settings.recordTrack = on
+        Persistence.saveSettings(settings)
+    }
+
+    // MARK: GPX import / export (Phase 2a)
+
+    /// Read a GPX file (security-scoped) and stage it for the name
+    /// prompt. Returns false when the file cannot be parsed.
+    @discardableResult
+    func stageGpxImport(url: URL) -> Bool {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        guard let text = try? String(contentsOf: url, encoding: .utf8),
+              let parsed = Gpx.parse(text) else {
+            showBanner(L10n.t("ייבוא נכשל: קובץ GPX לא תקין",
+                              "Import failed: not a valid GPX file"))
+            return false
+        }
+        let suggested = parsed.name
+            ?? LibraryStore.nameFromFileName(url.lastPathComponent)
+            ?? L10n.t("מסלול GPX מיובא", "Imported GPX route")
+        pendingImport = PendingImport(parsed: parsed,
+                                      suggestedName: suggested)
+        return true
+    }
+
+    func confirmGpxImport(name: String) {
+        guard let pending = pendingImport else { return }
+        pendingImport = nil
+        guard let lib = library.addTrail(
+            name: name, polylines: pending.parsed.polylines,
+            elevations: pending.parsed.elevations, source: .gpx,
+            fallbackName: L10n.t("מסלול GPX מיובא",
+                                 "Imported GPX route")) else {
+            showBanner(L10n.t("ייבוא נכשל", "Import failed"))
+            return
+        }
+        selectLibraryTrail(lib)
+        showBanner(L10n.t("השביל יובא", "Trail imported"))
+    }
+
+    func cancelGpxImport() { pendingImport = nil }
+
+    /// GPX 1.1 of the active trail + route points + key points,
+    /// written to a temp file for the share sheet.
+    func makeTrailExportFile() -> URL? {
+        let keyWaypoints = keyPoints.map { kp in
+            Gpx.Waypoint(name: kp.nameHe, coord: kp.coord, ele: nil,
+                         description: kp.explanationHe,
+                         question: kp.questionHe ?? "",
+                         answer: kp.answerHe ?? "",
+                         sourceUrl: kp.sourceURL ?? "")
+        }
+        let text = Gpx.export(trailName: activeTrailName,
+                              polylines: geometry.polylines,
+                              elevations: geometry.elevations,
+                              routePoints: routePoints,
+                              keyPoints: keyWaypoints)
+        let safe = activeTrailName.replacingOccurrences(
+            of: "/", with: "-")
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent(safe + ".gpx")
+        do {
+            try text.write(to: url, atomically: true, encoding: .utf8)
+            return url
+        } catch {
+            showBanner(L10n.t("ייצוא GPX נכשל", "GPX export failed"))
+            return nil
+        }
+    }
+
+    // MARK: Recordings (Phase 2a)
+
+    func refreshRecordings() {
+        recordings = recorder.listRecordings()
+    }
+
+    func viewRecording(_ meta: RecordingMeta) {
+        viewingRecordingId = meta.id
+        recordedTrackJSON = Self.recordedJSON(
+            segments: TrackRecorder.segments(recorder.loadFixes(meta)))
+    }
+
+    func clearViewedRecording() {
+        viewingRecordingId = nil
+        if !monitoring { recordedTrackJSON = "" }
+    }
+
+    func deleteRecording(_ meta: RecordingMeta) {
+        if viewingRecordingId == meta.id { clearViewedRecording() }
+        _ = recorder.delete(meta)
+        refreshRecordings()
+        showBanner(L10n.t("ההקלטה נמחקה", "Recording deleted"))
+    }
+
+    func makeRecordingExportFile(_ meta: RecordingMeta) -> URL? {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent(
+                TrackRecorder.gpxFileName(startedAt: meta.startedAt))
+        do {
+            try recorder.gpxString(
+                name: L10n.t("הקלטה", "Recording"), for: meta)
+                .write(to: url, atomically: true, encoding: .utf8)
+            return url
+        } catch {
+            showBanner(L10n.t("ייצוא GPX נכשל", "GPX export failed"))
+            return nil
+        }
+    }
+
+    func addRecordingAsTrail(_ meta: RecordingMeta, name: String) {
+        let data = TrackRecorder.polylinesAndElevations(
+            recorder.loadFixes(meta))
+        guard let lib = library.addTrail(
+            name: name, polylines: data.polylines,
+            elevations: data.elevations, source: .recording,
+            fallbackName: L10n.t("הקלטה", "Recording")) else {
+            showBanner(L10n.t("אין מספיק נקודות בהקלטה",
+                              "Not enough points in the recording"))
+            return
+        }
+        selectLibraryTrail(lib)
+    }
+
+    private static func recordedJSON(
+        segments: [[RecordedFix]]) -> String {
+        let segs: [[[Double]]] = segments.map { seg in
+            seg.map { [$0.lon, $0.lat] }
+        }.filter { $0.count > 1 }
+        var obj: [String: Any] = ["segments": segs, "gaps": []]
+        if let first = segments.first?.first {
+            obj["start"] = [first.lon, first.lat]
+        }
+        if let last = segments.last?.last {
+            obj["head"] = [last.lon, last.lat]
+        }
+        guard let data = try? JSONSerialization.data(withJSONObject: obj),
+              let text = String(data: data, encoding: .utf8) else {
+            return ""
+        }
+        return text
+    }
+
+    private func refreshLiveRecordedJSON() {
+        guard recorder.isRecording else { return }
+        recordedTrackJSON = Self.recordedJSON(
+            segments: TrackRecorder.segments(recorder.fixes))
+    }
+
+    // MARK: Offline maps (Phase 2a)
+
+    func refreshOfflineState() {
+        offlineAreas = TileStore.shared.listAreas()
+        dynamicCacheBytes = TileStore.shared.dynamicSizeBytes()
+    }
+
+    /// Corridor points: defined route path when available, else the
+    /// whole active trail geometry.
+    var corridorCoords: [Coord] {
+        if let route = computedRoute { return route.path.coords }
+        return geometry.polylines.flatMap { $0 }
+    }
+
+    func offlinePlan(modes: Set<MapBaseMode>) throws -> TileStore.Plan {
+        try TileStore.shared.planCorridor(points: corridorCoords,
+                                          modes: modes)
+    }
+
+    private var downloadTask: Task<Void, Never>?
+    private var libraryCancellable: AnyCancellable?
+
+    func startOfflineDownload(name: String, plan: TileStore.Plan) {
+        downloadTask?.cancel()
+        downloadProgress = (0, plan.tiles.count)
+        downloadTask = Task { @MainActor [weak self] in
+            do {
+                let result = try await TileStore.shared.downloadArea(
+                    name: name, plan: plan,
+                    progress: { done, total, _ in
+                        Task { @MainActor [weak self] in
+                            self?.downloadProgress = (done, total)
+                        }
+                    })
+                self?.downloadProgress = nil
+                self?.refreshOfflineState()
+                self?.showBanner(result.cancelled
+                    ? L10n.t("ההורדה בוטלה — נשמר מה שירד",
+                             "Download cancelled — partial area kept")
+                    : L10n.t("המפה הלא־מקוונת מוכנה",
+                             "Offline map ready"))
+            } catch {
+                self?.downloadProgress = nil
+                self?.refreshOfflineState()
+                self?.showBanner(L10n.t(
+                    "ההורדה נכשלה — בדוק חיבור לאינטרנט",
+                    "Download failed — check internet connection"))
+            }
+        }
+    }
+
+    func cancelOfflineDownload() {
+        downloadTask?.cancel()
+    }
+
+    func deleteOfflineArea(id: String) {
+        _ = TileStore.shared.deleteArea(id: id)
+        refreshOfflineState()
+    }
+
+    func clearDynamicTileCache() {
+        _ = TileStore.shared.clearDynamic()
+        refreshOfflineState()
     }
 
     func setThreshold(_ metres: Int) {
@@ -530,6 +935,11 @@ final class AppModel: NSObject, ObservableObject {
         // authorization. The blue indicator is shown by iOS.
         locationManager.allowsBackgroundLocationUpdates = true
         locationManager.showsBackgroundLocationIndicator = true
+        if settings.recordTrack {
+            _ = recorder.start(trailId: activeTrailId)
+            viewingRecordingId = nil
+            recordedTrackJSON = ""
+        }
         locationManager.startUpdatingLocation()
         if CLLocationManager.headingAvailable() {
             locationManager.startUpdatingHeading()
@@ -539,6 +949,10 @@ final class AppModel: NSObject, ObservableObject {
 
     func stopMonitoring() {
         monitoring = false
+        if recorder.isRecording {
+            _ = recorder.stop()
+            refreshRecordings()
+        }
         pendingStart = false
         locationManager.stopUpdatingLocation()
         locationManager.stopUpdatingHeading()
@@ -619,6 +1033,10 @@ final class AppModel: NSObject, ObservableObject {
     }
 
     private func processAcceptedFix(_ fix: RawFix) {
+        if recorder.isRecording,
+           recorder.onFix(RecordedFix(rawFix: fix, ele: fix.altitudeM)) {
+            refreshLiveRecordedJSON()
+        }
         let nearest = geometry.nearest(to: fix.coord)
         hasFix = true
         gpsSearching = false
@@ -638,7 +1056,7 @@ final class AppModel: NSObject, ObservableObject {
         bearingToTrail = nearest.bearingDeg
 
         if let route = computedRoute {
-            let sig = PaceEngine.signature(trailId: trail.id, points: routePoints)
+            let sig = PaceEngine.signature(trailId: activeTrailId, points: routePoints)
             snapshot = PaceEngine.onFix(route: route, signature: sig,
                                         session: &paceSession,
                                         lat: fix.lat, lon: fix.lon, now: fix.time)
@@ -749,7 +1167,7 @@ final class AppModel: NSObject, ObservableObject {
         showBanner(L10n.backOnTrail)
         postNotification(id: Self.backNotificationId,
                          title: L10n.backOnTrail,
-                         body: trail.name(hebrew: L10n.isHebrew),
+                         body: activeTrailName,
                          sound: false)
         if settings.vibrateOn {
             UINotificationFeedbackGenerator().notificationOccurred(.success)
@@ -902,7 +1320,9 @@ extension AppModel: CLLocationManagerDelegate {
                    accuracyM: location.horizontalAccuracy,
                    time: location.timestamp,
                    courseDeg: location.course,
-                   speedMps: location.speed)
+                   speedMps: location.speed,
+                   altitudeM: location.verticalAccuracy >= 0
+                       ? location.altitude : nil)
         }
         Task { @MainActor [weak self] in
             guard let self, self.monitoring else { return }

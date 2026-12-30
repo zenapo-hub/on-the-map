@@ -153,12 +153,12 @@ enum L10n {
 
     // About / Phase 1 limits
     static var phase1Note: String {
-        t("גרסת iPhone ראשונה (שלב 1): מפה, שבילים, ניטור סטייה ונקודות מסלול. מפות לא־מקוונות, ייבוא GPX, הקלטות, מקומות ונקודות מפתח יגיעו בשלב הבא. נתוני השבילים מובנים ועובדים בלי רשת; אריחי המפה נטענים מהרשת.",
-          "First iPhone version (Phase 1): map, trails, deviation monitoring and route points. Offline maps, GPX import, recordings, places and key points come in the next phase. Trail data is embedded and works offline; map tiles load online.")
+        t("גרסת iPhone שלב 2: מפה, שבילים, ניטור סטייה, נקודות מסלול, מפות לא־מקוונות, ייבוא/ייצוא GPX, הקלטות, פרופיל גובה, מקומות ונקודות מפתח. חיפוש מקומות, קישורי Google/Waze, כיול והנחיה קולית יגיעו בהמשך.",
+          "iPhone Phase 2: map, trails, deviation monitoring, route points, offline maps, GPX import/export, recordings, elevation profile, places and key points. Place search, Google/Waze links, calibration and voice guidance come later.")
     }
     static var attribution: String {
-        t("נתוני מפה ושבילים: © OpenStreetMap contributors · OpenFreeMap · Israel Hiking Map · OpenTopoMap · Esri. מנוע מפה: MapLibre.",
-          "Map and trail data: © OpenStreetMap contributors · OpenFreeMap · Israel Hiking Map · OpenTopoMap · Esri. Map engine: MapLibre.")
+        t("נתוני מפה, שבילים ומקומות: © OpenStreetMap contributors · OpenFreeMap · Israel Hiking Map · OpenTopoMap · Esri. הסברי נקודות מפתח עשויים להתבסס על ויקיפדיה. מנוע מפה: MapLibre.",
+          "Map, trail and place data: © OpenStreetMap contributors · OpenFreeMap · Israel Hiking Map · OpenTopoMap · Esri. Key-point explanations may be based on Wikipedia. Map engine: MapLibre.")
     }
     static var iosAlertLimit: String {
         t("ב־iOS צליל התראה מוגבל לכ־30 שניות ואינו עוקף מצב שקט/מיקוד כמו באנדרואיד.",

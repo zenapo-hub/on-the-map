@@ -1,0 +1,12 @@
+# places_besor v1 2026-12-26 source=OpenStreetMap via Overpass (c) OpenStreetMap contributors, ODbL
+# format: cat|latE5|lonE5|distM|nameHe|nameEn|name|alongM(optional)
+si|3122091|3452267|44|הגשר התלוי מעל נחל הבשור|Suspension bridge||
+si|3130270|3448471|53|גשר המסילה הישן|Old railway bridge||
+pe|3128206|3448208|88|תל שרוחן|Tel Sharuhen||
+vi|3128196|3448266|143|תל שרוחן|Tel Sharuhen||
+si|3128196|3448266|143|תל שרוחן|Tel Sharuhen||
+wa|3127611|3449250|233|עין שרוחן|Ein Sharuhen||
+si|3125806|3448716|266|באר רבובה|Revuva well||
+si|3130566|3448894|395|תל עין הבשור|Tel Ein HaBsor||
+wa|3130791|3448996|433|עין בשור|Ein Bsor||
+si|3120924|3453234|789||Akevot Bibas|עקבות ביבס|

@@ -2,12 +2,13 @@ import SwiftUI
 import CoreLocation
 import UIKit
 
-private enum SheetKind: Identifiable {
+enum SheetKind: Identifiable {
     case menu, trails, layers, routePoints, settings, about
+    case offline, recordings, places, keyPoints
     var id: Int { hashValue }
 }
 
-private enum Palette {
+enum Palette {
     static let green = Color(red: 0.180, green: 0.490, blue: 0.196)      // #2E7D32
     static let orange = Color(red: 0.937, green: 0.424, blue: 0.000)     // #EF6C00
     static let red = Color(red: 0.780, green: 0.157, blue: 0.157)        // #C62828
@@ -27,6 +28,9 @@ private enum Palette {
 struct ContentView: View {
     @EnvironmentObject private var model: AppModel
     @State private var sheet: SheetKind?
+    @State var showImporter = false
+    @State var importName = ""
+    @State var shareItem: ShareItem?
 
     var body: some View {
         ZStack {
@@ -73,6 +77,45 @@ struct ContentView: View {
                 .environment(\.layoutDirection,
                              L10n.isHebrew ? .rightToLeft : .leftToRight)
         }
+        .fileImporter(isPresented: $showImporter,
+                      allowedContentTypes: [.gpxType, .xml, .data],
+                      allowsMultipleSelection: false) { result in
+            if case .success(let urls) = result, let url = urls.first,
+               model.stageGpxImport(url: url) {
+                importName = model.pendingImport?.suggestedName ?? ""
+            }
+        }
+        .alert(L10n.t("שם השביל המיובא", "Imported trail name"),
+               isPresented: Binding(
+                   get: { model.pendingImport != nil },
+                   set: { if !$0 { model.cancelGpxImport() } })) {
+            TextField(L10n.t("שם", "Name"), text: $importName)
+            Button(L10n.t("ייבא", "Import")) {
+                model.confirmGpxImport(name: importName)
+            }
+            Button(L10n.cancel, role: .cancel) {
+                model.cancelGpxImport()
+            }
+        }
+        .sheet(item: $shareItem) { item in
+            ShareSheet(url: item.url)
+        }
+        .sheet(item: $model.selectedPlace) { place in
+            PlaceDetailSheet(place: place)
+                .environment(\.layoutDirection,
+                             L10n.isHebrew ? .rightToLeft : .leftToRight)
+        }
+        .sheet(item: $model.selectedKeyPoint) { point in
+            KeyPointDetailSheet(point: point)
+                .environment(\.layoutDirection,
+                             L10n.isHebrew ? .rightToLeft : .leftToRight)
+        }
+        .onOpenURL { url in
+            if url.pathExtension.lowercased() == "gpx",
+               model.stageGpxImport(url: url) {
+                importName = model.pendingImport?.suggestedName ?? ""
+            }
+        }
         .sheet(isPresented: $model.showPermissionExplanation) {
             permissionExplanation
                 .environment(\.layoutDirection,
@@ -91,7 +134,7 @@ struct ContentView: View {
             Button {
                 sheet = .trails
             } label: {
-                Text(model.trail.name(hebrew: L10n.isHebrew))
+                Text(model.activeTrailName)
                     .font(.headline)
                     .foregroundStyle(Palette.text)
                     .lineLimit(1)
@@ -279,7 +322,7 @@ struct ContentView: View {
 
     private var startName: String {
         guard let first = model.routePoints.first else {
-            return model.trail.name(hebrew: L10n.isHebrew)
+            return model.activeTrailName
         }
         return L10n.pointDisplayName(first, index: 0,
                                      count: model.routePoints.count)
@@ -429,6 +472,10 @@ struct ContentView: View {
         case .routePoints: routePointsSheet
         case .settings: settingsSheet
         case .about: aboutSheet
+        case .offline: OfflineSheet()
+        case .recordings: RecordingsSheet(shareItem: $shareItem)
+        case .places: PlacesSheet()
+        case .keyPoints: KeyPointsSheet()
         }
     }
 
@@ -504,7 +551,7 @@ struct ContentView: View {
                     sheet = .routePoints
                 }
                 menuRow(title: L10n.trailLibrary,
-                        subtitle: model.trail.name(hebrew: L10n.isHebrew),
+                        subtitle: model.activeTrailName,
                         systemImage: "map") {
                     sheet = .trails
                 }
@@ -512,6 +559,30 @@ struct ContentView: View {
                         subtitle: baseModeName(model.settings.baseMode),
                         systemImage: "square.3.layers.3d") {
                     sheet = .layers
+                }
+                menuRow(title: L10n.t("מקומות ושירותים", "Places and services"),
+                        subtitle: L10n.t("מקומות עם שמות לאורך המסלול",
+                                         "Named places along the route"),
+                        systemImage: "mappin.circle") {
+                    sheet = .places
+                }
+                menuRow(title: L10n.t("נקודות מפתח", "Key points"),
+                        subtitle: L10n.t("הסברים ושאלות לאורך המסלול",
+                                         "Explanations and questions on the route"),
+                        systemImage: "star.circle") {
+                    sheet = .keyPoints
+                }
+                menuRow(title: L10n.t("הקלטות", "Recordings"),
+                        subtitle: L10n.t("המסלול בפועל, עם ייצוא GPX",
+                                         "Actual track, with GPX export"),
+                        systemImage: "record.circle") {
+                    sheet = .recordings
+                }
+                menuRow(title: L10n.t("מפות לא מקוונות", "Offline maps"),
+                        subtitle: L10n.t("הורדת מפה למסלול בלי רשת",
+                                         "Download the route map for offline use"),
+                        systemImage: "arrow.down.circle") {
+                    sheet = .offline
                 }
                 menuRow(title: L10n.settings,
                         subtitle: L10n.deviationThreshold + " · "
@@ -568,7 +639,7 @@ struct ContentView: View {
                                     Palette.orange, lineWidth: 2))
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(trail.name(hebrew: L10n.isHebrew)
-                                     + (trail.id == model.trail.id ? " ✓" : ""))
+                                     + (trail.id == model.activeTrailId ? " ✓" : ""))
                                     .font(.body.bold())
                                     .foregroundStyle(Palette.text)
                                     .lineLimit(1)
@@ -577,7 +648,7 @@ struct ContentView: View {
                                      + L10n.isolate(String(
                                         format: "%.1f", trail.approxLengthKm))
                                      + " " + L10n.kmShort
-                                     + (trail.id == model.trail.id
+                                     + (trail.id == model.activeTrailId
                                         ? " · " + L10n.activeNow : ""))
                                     .font(.subheadline)
                                     .foregroundStyle(Palette.secondary)
@@ -590,13 +661,15 @@ struct ContentView: View {
                                 .foregroundStyle(Palette.secondary)
                         }
                         .padding(8)
-                        .background(trail.id == model.trail.id
+                        .background(trail.id == model.activeTrailId
                                     ? Palette.tint : .clear,
                                     in: RoundedRectangle(cornerRadius: 14))
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                 }
+                LibraryTrailsSection(showImporter: $showImporter,
+                                     shareItem: $shareItem)
             }
             .padding(20)
         }
@@ -725,6 +798,7 @@ struct ContentView: View {
                     }
                     .padding(.vertical, 4)
                 }
+                ElevationSection()
                 Button {
                     sheet = nil
                     model.pickingPoint = true
@@ -779,7 +853,7 @@ struct ContentView: View {
                 Text(L10n.deviationThreshold)
                     .font(.headline)
                     .foregroundStyle(Palette.text)
-                Text(model.trail.name(hebrew: L10n.isHebrew) + " · "
+                Text(model.activeTrailName + " · "
                      + L10n.alertAbove + " "
                      + L10n.formatDistance(Double(model.thresholdM)))
                     .font(.subheadline)
@@ -820,6 +894,20 @@ struct ContentView: View {
                 Toggle(L10n.vibration, isOn: Binding(
                     get: { model.settings.vibrateOn },
                     set: { model.setVibrateOn($0) }))
+                Toggle(L10n.t("הצג מקומות על המפה", "Show places on map"),
+                       isOn: Binding(
+                           get: { model.settings.showPlaces },
+                           set: { model.setShowPlaces($0) }))
+                Toggle(L10n.t("הצג נקודות מפתח על המפה",
+                              "Show key points on map"),
+                       isOn: Binding(
+                           get: { model.settings.showKeyPoints },
+                           set: { model.setShowKeyPoints($0) }))
+                Toggle(L10n.t("הקלט מסלול בזמן ניטור",
+                              "Record track while monitoring"),
+                       isOn: Binding(
+                           get: { model.settings.recordTrack },
+                           set: { model.setRecordTrack($0) }))
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(L10n.repeatReminder)
