@@ -24,7 +24,7 @@ struct TrailMapView: UIViewRepresentable {
                                                 name: "iosMap")
         configuration.setURLSchemeHandler(MapSchemeHandler(),
                                           forURLScheme: "appmap")
-        configuration.applicationNameForUserAgent = "AlHamapaApp/0.2.0"
+        configuration.applicationNameForUserAgent = "AlHamapaApp/0.3.0"
         let webView = WKWebView(frame: .zero, configuration: configuration)
         webView.navigationDelegate = context.coordinator
         webView.isOpaque = false
@@ -82,6 +82,7 @@ struct TrailMapView: UIViewRepresentable {
         private var lastRecenterCounter = 0
         private var lastFitCounter = 0
         private var lastResetNorthCounter = 0
+        private var lastSearchPinCounter = 0
         private var languagePushed = false
 
         init(model: AppModel) {
@@ -265,6 +266,16 @@ struct TrailMapView: UIViewRepresentable {
                     evaluate(String(
                         format: "window.fitTrailBounds(%.6f,%.6f,%.6f,%.6f)",
                         bounds.minLat, bounds.minLon, bounds.maxLat, bounds.maxLon))
+                }
+            }
+            if lastSearchPinCounter != model.searchPinCounter {
+                lastSearchPinCounter = model.searchPinCounter
+                if let pin = model.searchPin {
+                    evaluate(String(
+                        format: "window.setSearchPin(%.6f,%.6f,%@)",
+                        pin.lat, pin.lon, Self.quoted(pin.name)))
+                } else {
+                    evaluate("window.clearSearchPin()")
                 }
             }
             if lastResetNorthCounter != model.resetNorthCounter {

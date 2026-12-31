@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 enum SheetKind: Identifiable {
     case menu, trails, layers, routePoints, settings, about
     case offline, recordings, places, keyPoints
+    case search, diagnostics
     var id: Int { hashValue }
 }
 
@@ -93,6 +94,13 @@ struct ContentView: View {
                 if model.monitoring && model.hasFix
                     && model.status == .deviated {
                     directionCard
+                }
+                if let turn = model.nextTurn, model.monitoring,
+                   model.snapshot.progressKnown,
+                   turn.progressM - model.snapshot.doneM
+                       <= TurnEngine.showDistanceM,
+                   turn.progressM - model.snapshot.doneM > -10 {
+                    turnBanner(turn)
                 }
                 if model.alerting {
                     mutePill
@@ -285,6 +293,35 @@ struct ContentView: View {
         .padding(12)
         .background(.white.opacity(0.95),
                     in: RoundedRectangle(cornerRadius: 20))
+        .shadow(color: .black.opacity(0.18), radius: 4, y: 2)
+    }
+
+    private func turnBanner(_ turn: TrailTurn) -> some View {
+        let distance = max(0, turn.progressM - model.snapshot.doneM)
+        return HStack(spacing: 10) {
+            Image(systemName: turn.direction > 0
+                  ? "arrow.turn.up.right" : "arrow.turn.up.left")
+                .font(.title3.bold())
+            Text((turn.isFork
+                  ? L10n.t("מזלג — בחר את הענף ", "Fork — take the ")
+                      + (turn.direction > 0
+                         ? L10n.t("הימני", "right branch")
+                         : L10n.t("השמאלי", "left branch"))
+                  : L10n.t("פנה ", "Turn ")
+                      + (turn.direction > 0
+                         ? L10n.t("ימינה", "right")
+                         : L10n.t("שמאלה", "left")))
+                 + " · " + L10n.formatDistance(distance))
+                .font(.headline)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+            Spacer(minLength: 0)
+        }
+        .foregroundStyle(Palette.onLight)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(.white.opacity(0.95),
+                    in: RoundedRectangle(cornerRadius: 16))
         .shadow(color: .black.opacity(0.18), radius: 4, y: 2)
     }
 
@@ -525,6 +562,8 @@ struct ContentView: View {
         case .recordings: RecordingsSheet()
         case .places: PlacesSheet()
         case .keyPoints: KeyPointsSheet()
+        case .search: SearchSheet()
+        case .diagnostics: DiagnosticsSheet()
         }
     }
 
@@ -632,6 +671,19 @@ struct ContentView: View {
                                          "Download the route map for offline use"),
                         systemImage: "arrow.down.circle") {
                     sheet = .offline
+                }
+                menuRow(title: L10n.t("חיפוש מקום", "Search place"),
+                        subtitle: L10n.t("שם מקום, נ״צ או קישור Waze/Google",
+                                         "Place name, coordinates or Waze/Google link"),
+                        systemImage: "magnifyingglass") {
+                    sheet = .search
+                }
+                menuRow(title: L10n.t("אבחון ומוכנות",
+                                      "Diagnostics & readiness"),
+                        subtitle: L10n.t("מיקום, הרשאות, קול, יומן",
+                                         "Location, permissions, voice, log"),
+                        systemImage: "stethoscope") {
+                    sheet = .diagnostics
                 }
                 menuRow(title: L10n.settings,
                         subtitle: L10n.deviationThreshold + " · "
@@ -928,9 +980,95 @@ struct ContentView: View {
                 }
                 Text(L10n.defaultThreshold + ": "
                      + L10n.formatDistance(
-                        Double(ActivityDefaults.defaultThresholdM)))
+                        Double(model.activityProfile.defaultThresholdM))
+                     + (model.thresholdIsManual
+                        ? " · " + L10n.t("נבחר ידנית", "picked by hand")
+                        : ""))
                     .font(.caption)
                     .foregroundStyle(Palette.secondary)
+                if model.thresholdIsManual {
+                    Button {
+                        model.resetThresholdToActivityDefault()
+                    } label: {
+                        Text(L10n.t("חזור לסף ברירת המחדל",
+                                    "Back to default threshold"))
+                            .font(.subheadline.bold())
+                            .foregroundStyle(Palette.onTint)
+                    }
+                }
+
+                Divider().overlay(Palette.divider)
+                Text(L10n.t("סוג פעילות", "Activity"))
+                    .font(.headline)
+                    .foregroundStyle(Palette.text)
+                HStack(spacing: 8) {
+                    ForEach(ActivityProfile.all) { profile in
+                        Button {
+                            model.setActivityProfile(profile)
+                        } label: {
+                            Text(profile.label)
+                                .font(.body.bold())
+                                .foregroundStyle(
+                                    model.activityProfile.id == profile.id
+                                        ? .white : Palette.text)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 44)
+                                .background(
+                                    model.activityProfile.id == profile.id
+                                        ? Palette.green : Palette.tint,
+                                    in: Capsule())
+                        }
+                    }
+                }
+                Text(L10n.t(
+                    "קובע סף ברירת מחדל וקצב צפוי לחישוב הגעה. סף שנבחר ידנית נשמר.",
+                    "Sets the default threshold and expected pace for arrival. A hand-picked threshold is kept."))
+                    .font(.caption)
+                    .foregroundStyle(Palette.secondary)
+
+                Divider().overlay(Palette.divider)
+                Text(L10n.iAmOnTheTrail)
+                    .font(.headline)
+                    .foregroundStyle(Palette.text)
+                if let calibration = model.calibration {
+                    Text(L10n.t("כיול פעיל", "Calibration active")
+                         + " · " + L10n.formatDistance(calibration.offsetM)
+                         + " · " + L10n.t("דועך עם מרחק וזמן",
+                                          "fades with distance and time"))
+                        .font(.subheadline)
+                        .foregroundStyle(Palette.secondary)
+                    Button(role: .destructive) {
+                        model.clearCalibration()
+                    } label: {
+                        Text(L10n.t("בטל כיול", "Clear calibration"))
+                            .font(.body.bold())
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 44)
+                            .background(Palette.tint,
+                                        in: RoundedRectangle(
+                                            cornerRadius: 12))
+                    }
+                } else {
+                    Button {
+                        model.calibrateNow()
+                    } label: {
+                        Text(L10n.iAmOnTheTrail)
+                            .font(.body.bold())
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 48)
+                            .background(Palette.green,
+                                        in: RoundedRectangle(
+                                            cornerRadius: 14))
+                    }
+                    Text(L10n.t(
+                        "עמוד על השביל המסומן והקש. מתקן היסט מקומי של קו המפה, עד 75 מטר.",
+                        "Stand on the blazed trail and tap. Corrects a local map-line offset, up to 75 m."))
+                        .font(.caption)
+                        .foregroundStyle(Palette.secondary)
+                }
 
                 Divider().overlay(Palette.divider)
                 Text(L10n.alertSettings)
@@ -956,6 +1094,38 @@ struct ContentView: View {
                        isOn: Binding(
                            get: { model.settings.recordTrack },
                            set: { model.setRecordTrack($0) }))
+                Toggle(L10n.t("רטט בפניות", "Vibrate at turns"),
+                       isOn: Binding(
+                           get: { model.settings.turnVibrate },
+                           set: { model.setTurnVibrate($0) }))
+                Toggle(L10n.t("הנחיה קולית", "Voice guidance"),
+                       isOn: Binding(
+                           get: { model.settings.voiceGuidance },
+                           set: { model.setVoiceGuidance($0) }))
+                if model.settings.voiceGuidance {
+                    HStack {
+                        Text(L10n.t("שפת קול", "Voice language"))
+                        Spacer()
+                        Picker(L10n.t("שפת קול", "Voice language"),
+                               selection: Binding(
+                                   get: { model.voiceLanguage },
+                                   set: { model.setVoiceLanguage($0) })) {
+                            Text(L10n.t("עברית", "Hebrew")).tag("he")
+                            Text(L10n.t("אנגלית", "English")).tag("en")
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .frame(width: 180)
+                    }
+                    if !VoiceGuide.voiceInstalled(
+                        language: model.voiceLanguage) {
+                        Text(L10n.t(
+                            "אין קול מותקן לשפה זו — הורד בהגדרות iOS ← נגישות ← תוכן מדובר.",
+                            "No voice installed for this language — download one in iOS Settings → Accessibility → Spoken Content."))
+                            .font(.caption)
+                            .foregroundStyle(Palette.orange)
+                    }
+                }
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(L10n.repeatReminder)

@@ -1,215 +1,234 @@
-# On the Map / על המפה — iPhone, Phase 1 (v0.1.0)
+# On the Map / על המפה — iPhone, Phase 2 (v0.3.0)
 
-First native iOS version of the Android app (phone v2.17), built in phases.
-This is **Phase 1 core**: map, the 9 embedded trails, GPS deviation
-monitoring with alerts, and route points with progress/ETA.
-It is *ready to install and test* — it was written on Linux without Xcode,
-so the first compile happens on your Mac. If Xcode shows an error, send a
+Native iOS version of the Android app (phone v2.17), built in phases.
+Phase 1 (v0.1.0) compiled on Zvika's Mac, the map loaded and an off-trail
+alert arrived. Phase 2a (v0.2.0/v0.2.1) added offline maps, the GPX
+library, recordings, elevation, places and key points, and fixed GPX
+import from inside the library sheet plus dark-mode text.
+**Phase 2b (v0.3.0) adds:** place search, Google/Waze links, "I am on
+the trail" calibration, turn + voice guidance, activity profiles
+(walking/running/cycling), diagnostics/readiness, and places for
+imported routes via Overpass.
+
+It is *ready to install and test* — written on Linux without Xcode, so
+the first compile happens on your Mac. If Xcode shows an error, send a
 screenshot or the exact error text and it will be fixed.
 
 ---
 
 ## English
 
-### What Phase 1 includes
+### What is included
 
-- MapLibre map (same page and style as Android) with regular
-  (OpenFreeMap), topographic (Israel Hiking Map in Israel, OpenTopoMap
-  abroad) and aerial photo (Esri) layers, Hebrew/English labels following
-  the iPhone language, OSM attribution on the map.
-- 9 embedded trails: Israel Trail, Golan, Jerusalem, Kinneret, Northern
-  Galilee, Megiddo, Valley of Springs, Besor, Makhtesh Ramon. Trail data
-  is inside the app and works offline. **Map tiles need internet in
-  Phase 1** (offline tile downloads are Phase 2).
-- Start/stop monitoring (never auto-starts). Deviation from the trail,
-  threshold alert (default 50 m, adjustable per trail: 25/50/75/100/150),
-  approaching/deviated status, back-to-trail compass arrow, alert
-  notification + sound + vibration, repeat reminder (default every
-  2 minutes, adjustable), mute, back-on-trail confirmation.
-- Route points: tap the map to add start / waypoints / finish (snapped to
-  the trail), sorted in walking direction, with done/remaining, percent,
-  pace and ETA. Points and threshold are saved per trail.
-- Background monitoring with the screen off (needs "Always" location).
+- MapLibre map (same page/style as Android): regular (OpenFreeMap),
+  topographic (Israel Hiking Map in Israel, OpenTopoMap abroad) and
+  aerial photo (Esri) layers; Hebrew/English following the iPhone
+  language; OSM attribution on the map.
+- 9 embedded trails (Israel Trail, Golan, Jerusalem, Kinneret, Northern
+  Galilee, Megiddo, Valley of Springs, Besor, Makhtesh Ramon) plus a
+  library of imported GPX trails and recorded tracks, each with its own
+  route points, colour, activity and threshold.
+- Monitoring (never auto-starts): deviation, threshold alert, repeat
+  reminder, mute, back-on-trail confirmation, back-to-trail arrow,
+  background alerts with the screen off (needs "Always" + precise
+  location), track recording while monitoring.
+- Route points with done/remaining/percent/pace/ETA and an elevation
+  profile. Turn banner + vibration at significant bends (right = one
+  pulse, left = two) and optional voice guidance (Hebrew or English,
+  chosen in Settings; spoken only if a voice for that language is
+  installed on the iPhone).
+- Activity per trail: walking (50 m default threshold), running (75 m),
+  cycling (100 m), with matching expected pace for ETA. A threshold you
+  pick by hand is kept and wins over the activity default.
+- "I am on the trail" calibration (Settings): stand on the blazed trail
+  and tap; a local map-line offset up to 75 m is corrected, fading with
+  distance (gone by 1.5 km) and time (gone after 3 hours). Cancel any
+  time in Settings.
+- Offline maps: viewed-tile cache (150 MB) and downloadable route
+  corridors, so a downloaded route works in Airplane Mode.
+- Places and key points along built-in trails, with explanations and
+  quiz questions. For an imported route, the Places sheet can load
+  named places within about 1 km from Overpass (OpenStreetMap) — only
+  when you tap the button; results are stored on the iPhone.
+- Place search (menu): by name (Hebrew works), by coordinates, or by
+  pasting a Waze/Google Maps link (share text around it is fine). Tap a
+  result to pin it on the map, or + to add it as a route point. Place
+  and key-point details have Google Maps / Waze / Street View buttons.
+- Diagnostics & readiness (menu): permissions, precise location, GPS
+  accuracy and fix age, calibration, voice, battery, a voice test, and
+  a shareable diagnostic log. Nothing in it leaves the iPhone unless
+  you share the log yourself.
 
-### Not yet (Phase 2)
+### Network, permissions, data
 
-Offline map downloads, GPX import/export, track recording, places,
-key points, place search, elevation profile, calibration, turn/voice
-guidance, Apple Watch.
+- Permissions: **location and notifications only**. No account, no API
+  keys, no analytics, no external packages, no scripts.
+- Map tiles/labels: `tiles.openfreemap.org`, `israelhiking.osm.org.il`,
+  `tile.opentopomap.org`, `server.arcgisonline.com`.
+- Place search: the query text plus a coarse ~1-degree area around your
+  position (bias only) go to `nominatim.openstreetmap.org`. Your precise
+  location is never sent. Searches are debounced and cached; local
+  trail places are also matched offline on the device.
+- Imported-route places (only on tap): the route line goes to Overpass
+  (`overpass-api.de`, `lz4.overpass-api.de`, `overpass.kumi.systems`)
+  and named places near it come back.
+- Pasted short links are sent to Google/Waze to resolve them; long
+  links and Waze geohash links are decoded on the device. The Google
+  Maps / Waze / Street View buttons open those sites/apps with the
+  point's coordinates when you tap them.
+- Stored on the iPhone: settings, per-trail points/threshold/activity/
+  calibration, imported trails, recordings, offline map areas, fetched
+  places, and a capped diagnostic log (~64 KB). Delete trails,
+  recordings and offline areas inside the app; deleting the app removes
+  everything.
 
 ### Honest iOS limits
 
-- A notification sound is limited to about 30 seconds and cannot override
-  Silent mode / Focus like an Android alarm loop. Keep the phone unmuted
-  if the alert sound matters.
-- Background alerts need location permission **Always** + precise
-  location. With only "While using the app", alerts work only while the
-  app is open on screen.
-- iOS shows a blue location indicator while monitoring in the background.
+- A notification sound is limited to about 30 seconds and cannot
+  override Silent mode / Focus like an Android alarm loop.
+- Background alerts need **Always** + precise location; with only
+  "While using the app" they work only while the app is on screen.
+- Voice guidance needs a Hebrew/English voice installed in iOS
+  (Settings → Accessibility → Spoken Content); without one the app says
+  so and stays silent rather than speaking in a wrong accent.
+- Not yet: Apple Watch companion, share extension.
 
-### Install on your iPhone (Mac + Xcode)
+### Install / update (Mac + Xcode)
 
-1. Unzip `on-the-map-ios-v0.1.0.zip` on your Mac.
-2. Open `OnTheMap/OnTheMap.xcodeproj` in Xcode.
-3. Select the **OnTheMap** target → **Signing & Capabilities** → choose
-   your **Personal Team** (your Apple ID). Never send your Apple ID
-   password or codes to anyone; sign in only inside Xcode.
-4. Connect the iPhone by cable, unlock it, tap **Trust** if asked.
-5. At the top of Xcode, choose your **physical iPhone by name** as the run
-   destination (not a simulator).
-6. Press **Run** (▶). If macOS asks for your Mac login password for
-   codesign/keychain, enter it and choose **Always Allow**.
-7. If the iPhone says Developer Mode is required: Settings → Privacy &
-   Security → Developer Mode → On, restart if asked, then Run again.
-8. If launch is blocked because the developer certificate is not trusted:
-   Settings → General → VPN & Device Management → trust your developer
-   app, then open **On the Map** again.
-9. If Xcode says the bundle identifier `com.zvika.onthemap` is taken,
-   change it slightly in Signing & Capabilities (for example
-   `com.zvika.onthemap2`) and Run again.
+Updates go through this GitHub repository. Close Xcode completely
+before applying a patch that touches the project file, then in the
+repository folder apply the patch, commit and push, reopen Xcode,
+reselect your Personal Team and press Run. Never commit the Personal
+Team selection (the repository is public) and never send your Apple ID
+password or codes to anyone — sign in only inside Xcode. A free Apple
+ID signing expires after **7 days**; press Run again to refresh — do
+not delete the app, so trails, recordings and settings survive.
 
-Free Apple ID signing expires after **7 days**. To refresh, connect the
-iPhone and press Run again — do not delete the app, so saved route points
-and settings survive.
+### Device test for v0.3.0
 
-### First device test
+1. About shows 0.3.0 (4).
+2. Menu → Search place: search a Hebrew place name, tap it (purple pin),
+   then search again and tap + to add it as a route point. Paste a Waze
+   or Google Maps link and check it resolves.
+3. Settings → switch activity to Running: default threshold becomes
+   75 m (unless you picked one by hand); back to Walking = 50 m.
+4. Outdoors on a trail: Settings → "I am on the trail", check deviation
+   drops near zero; clear the calibration afterwards.
+5. With a route defined, walk a real bend: turn banner from 120 m,
+   vibration at 35 m; enable voice guidance and hear the turn.
+6. Menu → Diagnostics & readiness: screenshot it; run the voice test.
+7. Imported trail → Places → "Load places online (Overpass)".
 
-1. Open the app (no permission prompt yet). The map and Israel Trail
-   should appear; if tiles are blank, check internet.
-2. Tap the trail name, switch to a small trail (for example Besor) and
-   back. Try the layers button: Regular / Topographic / Aerial photo.
-3. Tap the bottom card → **Add point** → tap the map twice to set start
-   and finish. The card should show total distance; pins should appear.
-4. Go outdoors. Press **Start monitoring**. Read the explanation, tap
-   Continue, allow precise location, choose **Always** when iOS asks,
-   and allow notifications.
-5. Walk on/near the trail: deviation should stay small. Walk more than
-   the threshold away (default 50 m): after confirmation you should get
-   the off-trail alert, arrow and direction text.
-6. Lock the screen, stay off trail for the repeat interval (default
-   2 minutes): a repeat notification should arrive.
-7. Walk back to the trail: "Back on trail" confirmation. Press
-   **Stop monitoring**.
+### Licensing note
 
-Send back: any Xcode error screenshot, what the map/card showed, and
-whether the locked-screen alert + repeat arrived.
-
-### Data and safety
-
-- Stored on the iPhone only: selected trail, route points and threshold
-  per trail, settings (layer, sound/vibration/repeat), pace session.
-  Deleting the app deletes this data.
-- Your location is used on the device only and is never sent anywhere.
-  There is no account, no analytics, no server of ours.
-- Network: only the map page fetches tiles/labels over https from
-  `tiles.openfreemap.org`, `israelhiking.osm.org.il`,
-  `tile.opentopomap.org` and `server.arcgisonline.com` (Esri). No other
-  network code; search the Swift sources for `URLSession` — there is none.
-- Permissions: location (while monitoring) and notifications (alerts).
-  Nothing else.
-- The zip contains readable Swift source, the bundled MapLibre JS/CSS
-  (licenses in `OnTheMap/Resources/Map/`), trail text data and an app
-  icon. No executables, no scripts, no build phases that run commands,
-  no package downloads at first Xcode open. You can scan it with an
-  antivirus and read every file. No one can promise 100%, but there is
-  nothing hidden to run on your Mac besides Xcode compiling Swift.
-- Trail/map data is OpenStreetMap-derived (keep attribution). Check
-  licensing before any commercial/App Store publication, including
-  aerial imagery terms.
+Trail/place data is substantially OpenStreetMap-derived (© OpenStreetMap
+contributors, ODbL); key-point texts may derive from Wikipedia; aerial
+imagery may need a separate commercial licence. Check attribution and
+licensing before any commercial or App Store publication. MapLibre and
+the RTL-text plugin keep their bundled licences.
 
 ---
 
 ## עברית
 
-### מה יש בשלב 1
+### מה כלול
 
-- מפת MapLibre (אותו עמוד וסגנון כמו באנדרואיד) עם שכבות רגילה
-  (OpenFreeMap), טופוגרפית (Israel Hiking Map בישראל, OpenTopoMap בחו״ל)
-  ותצלום אוויר (Esri), שמות בעברית/אנגלית לפי שפת האייפון.
-- 9 שבילים מובנים: שביל ישראל, הגולן, ירושלים, סובב כנרת, גליל עליון,
-  מגידו, עמק המעיינות, הבשור, סובב מכתש רמון. נתוני השבילים בתוך
-  האפליקציה ועובדים בלי רשת. **אריחי המפה צריכים אינטרנט בשלב 1**
-  (הורדת מפות לא־מקוונות תגיע בשלב 2).
-- התחלה/עצירה של ניטור (אף פעם לא מתחיל לבד). סטייה מהשביל, התראה מעל
-  סף (ברירת מחדל 50 מטר, ניתן לשינוי לכל שביל), חץ חזרה לשביל, התראה
-  עם צליל ורטט, תזכורת חוזרת (ברירת מחדל כל 2 דקות), השתקה, אישור
-  חזרה לשביל.
-- נקודות מסלול: הקשה על המפה מוסיפה התחלה / נקודות ביניים / סיום,
-  עם עברת/נשאר, אחוז, קצב והגעה משוערת. הנקודות והסף נשמרים לכל שביל.
-- ניטור ברקע עם מסך כבוי (צריך מיקום ״תמיד״).
+- מפת MapLibre (אותו דף וסגנון כמו באנדרואיד): שכבות רגילה
+  (OpenFreeMap), טופוגרפית (Israel Hiking Map בישראל, OpenTopoMap
+  בחו״ל) ותצלום אוויר (Esri); עברית/אנגלית לפי שפת האייפון; ייחוס
+  OSM על המפה.
+- 9 שבילים מובנים (שביל ישראל, הגולן, ירושלים, סובב כנרת, גליל
+  עליון, מגידו, עמק המעיינות, הבשור, סובב מכתש רמון) וספריית שבילי
+  GPX מיובאים והקלטות, לכל אחד נקודות מסלול, צבע, פעילות וסף משלו.
+- ניטור (לא מתחיל לבד): סטייה, התראת סף, תזכורת חוזרת, השתקה,
+  אישור חזרה לשביל, חץ חזרה לשביל, התראות ברקע עם מסך כבוי (צריך
+  מיקום ״תמיד״ ומדויק), הקלטת מסלול בזמן ניטור.
+- נקודות מסלול עם נעשה/נשאר/אחוז/קצב/הגעה ופרופיל גבהים. באנר פנייה
+  ורטט בעיקולים משמעותיים (ימינה = פעימה אחת, שמאלה = שתיים) והנחיה
+  קולית אופציונלית (עברית או אנגלית, בהגדרות; מדברת רק אם מותקן קול
+  לשפה באייפון).
+- סוג פעילות לכל שביל: הליכה (סף ברירת מחדל 50 מ׳), ריצה (75 מ׳),
+  אופניים (100 מ׳), עם קצב צפוי מתאים להגעה. סף שנבחר ידנית נשמר
+  וגובר על ברירת המחדל.
+- כיול ״אני על השביל״ (הגדרות): עמוד על השביל המסומן והקש; היסט
+  מקומי של קו המפה עד 75 מטר מתוקן, דועך עם מרחק (נעלם ב־1.5 ק״מ)
+  וזמן (נעלם אחרי 3 שעות). אפשר לבטל בכל רגע בהגדרות.
+- מפות לא מקוונות: מטמון אריחים שנצפו (150MB) והורדת מסדרון מסלול,
+  כך שמסלול שהורד עובד במצב טיסה.
+- מקומות ונקודות מפתח לאורך שבילים מובנים, עם הסברים ושאלות. למסלול
+  מיובא, חלון המקומות יכול לטעון מקומות עם שמות עד כק״מ מ־Overpass
+  (OpenStreetMap) — רק בלחיצה; התוצאות נשמרות באייפון.
+- חיפוש מקום (תפריט): לפי שם (גם בעברית), לפי נ״צ, או בהדבקת קישור
+  Waze/Google Maps (גם עם טקסט שיתוף מסביב). הקש על תוצאה לסיכה על
+  המפה, או + להוספה כנקודת מסלול. בפרטי מקום ונקודת מפתח יש כפתורי
+  Google Maps / Waze / Street View.
+- אבחון ומוכנות (תפריט): הרשאות, מיקום מדויק, דיוק GPS וגיל מיקום,
+  כיול, קול, סוללה, בדיקת קול ויומן אבחון לשיתוף. שום דבר לא יוצא
+  מהאייפון אלא אם שיתפת את היומן בעצמך.
 
-### עוד לא (שלב 2)
+### רשת, הרשאות, נתונים
 
-הורדת מפות לא־מקוונות, ייבוא/ייצוא GPX, הקלטת מסלול, מקומות, נקודות
-מפתח, חיפוש מקומות, פרופיל גובה, כיול, חיווי פניות/קולי, Apple Watch.
+- הרשאות: **מיקום והתראות בלבד**. בלי חשבון, בלי מפתחות API, בלי
+  אנליטיקה, בלי חבילות חיצוניות, בלי סקריפטים.
+- אריחי מפה ותוויות: `tiles.openfreemap.org`,
+  `israelhiking.osm.org.il`, `tile.opentopomap.org`,
+  `server.arcgisonline.com`.
+- חיפוש מקומות: טקסט החיפוש ואזור כללי של כמעלה סביב מיקומך (הטיה
+  בלבד) נשלחים ל־`nominatim.openstreetmap.org`. המיקום המדויק לא
+  נשלח לעולם. החיפוש מושהה ומטומן; מקומות השביל גם מותאמים לא
+  מקוון במכשיר.
+- מקומות למסלול מיובא (רק בלחיצה): קו המסלול נשלח ל־Overpass
+  (`overpass-api.de`, `lz4.overpass-api.de`, `overpass.kumi.systems`)
+  ומקומות עם שמות לידו חוזרים.
+- קישורים קצרים מודבקים נשלחים ל־Google/Waze לפענוח; קישורים ארוכים
+  וקישורי Waze עם geohash מפוענחים במכשיר. כפתורי Google Maps /
+  Waze / Street View פותחים את האתרים/אפליקציות עם נ״צ הנקודה
+  בלחיצה.
+- נשמר באייפון: הגדרות, נקודות/סף/פעילות/כיול לכל שביל, שבילים
+  מיובאים, הקלטות, אזורי מפה לא מקוונת, מקומות שנטענו ויומן אבחון
+  מוגבל (כ־64KB). מחיקת שבילים, הקלטות ואזורים בתוך האפליקציה;
+  מחיקת האפליקציה מוחקת הכול.
 
 ### מגבלות iOS בכנות
 
-- צליל התראה מוגבל לכ־30 שניות ואינו עוקף מצב שקט/מיקוד כמו באנדרואיד.
-  אם צליל ההתראה חשוב, השאר את הטלפון לא מושתק.
-- התראות ברקע צריכות מיקום **״תמיד״** + מיקום מדויק. עם ״בזמן השימוש״
-  בלבד ההתראות עובדות רק כשהאפליקציה פתוחה על המסך.
-- iOS מציגה חיווי מיקום כחול בזמן ניטור ברקע.
+- צליל התראה מוגבל לכ־30 שניות ואינו עוקף מצב שקט/מיקוד כמו לולאת
+  אזעקה באנדרואיד.
+- התראות ברקע צריכות מיקום **״תמיד״** ומדויק; עם ״בזמן השימוש״
+  בלבד הן עובדות רק כשהאפליקציה על המסך.
+- הנחיה קולית צריכה קול עברית/אנגלית מותקן ב־iOS (הגדרות ← נגישות
+  ← תוכן מדובר); בלי קול האפליקציה אומרת זאת ושותקת במקום לדבר
+  במבטא שגוי.
+- עדיין לא: אפליקציית Apple Watch, הרחבת שיתוף.
 
-### התקנה על האייפון (מק + Xcode)
+### התקנה / עדכון (Mac + Xcode)
 
-1. פתח את `on-the-map-ios-v0.1.0.zip` במק.
-2. פתח ב־Xcode את `OnTheMap/OnTheMap.xcodeproj`.
-3. בחר את יעד **OnTheMap** ← **Signing & Capabilities** ← בחר את
-   **ה־Personal Team** שלך (ה־Apple ID שלך). לעולם אל תשלח סיסמה או
-   קודים לאף אחד; התחבר רק בתוך Xcode.
-4. חבר את האייפון בכבל, פתח אותו, והקש **Trust** אם נשאלת.
-5. בחלק העליון של Xcode בחר את **האייפון הפיזי שלך בשמו** כיעד הרצה
-   (לא סימולטור).
-6. לחץ **Run** (▶). אם המק מבקש סיסמת כניסה ל־codesign/keychain,
-   הזן אותה ובחר **Always Allow**.
-7. אם האייפון דורש Developer Mode: הגדרות ← פרטיות ואבטחה ←
-   Developer Mode ← הפעל, הפעל מחדש אם נדרש, ואז Run שוב.
-8. אם ההפעלה חסומה כי תעודת המפתח לא מהימנה: הגדרות ← כללי ←
-   VPN וניהול מכשירים ← אשר את אפליקציית המפתח, ואז פתח שוב את
-   **על המפה**.
-9. אם Xcode אומר שהמזהה `com.zvika.onthemap` תפוס, שנה אותו מעט
-   ב־Signing & Capabilities (למשל `com.zvika.onthemap2`) והרץ שוב.
+עדכונים עוברים דרך מאגר GitHub הזה. סגור את Xcode לגמרי לפני החלת
+פאץ׳ שנוגע בקובץ הפרויקט, ואז בתיקיית המאגר החל את הפאץ׳, עשה
+commit ו־push, פתח שוב את Xcode, בחר שוב Personal Team ולחץ Run.
+אל תעשה commit לבחירת ה־Personal Team (המאגר ציבורי) ואל תשלח לאיש
+את סיסמת Apple ID או קודים — התחבר רק בתוך Xcode. חתימת Apple ID
+חינמית פגה אחרי **7 ימים**; לחץ Run שוב לרענון — אל תמחק את
+האפליקציה, כדי ששבילים, הקלטות והגדרות יישמרו.
 
-חתימת Apple ID חינמית פגה אחרי **7 ימים**. כדי לחדש, חבר את האייפון
-ולחץ Run שוב — אל תמחק את האפליקציה, כדי שהנקודות וההגדרות יישמרו.
+### בדיקת מכשיר ל־v0.3.0
 
-### בדיקה ראשונה במכשיר
+1. אודות מראה 0.3.0 (4).
+2. תפריט ← חיפוש מקום: חפש שם מקום בעברית, הקש עליו (סיכה סגולה),
+   ואז חפש שוב והקש + להוספה כנקודת מסלול. הדבק קישור Waze או
+   Google Maps ובדוק שהוא מפוענח.
+3. הגדרות ← החלף פעילות לריצה: סף ברירת המחדל 75 מ׳ (אלא אם בחרת
+   ידנית); חזרה להליכה = 50 מ׳.
+4. בחוץ על שביל: הגדרות ← ״אני על השביל״, בדוק שהסטייה יורדת
+   לכמעט אפס; בטל את הכיול אחר כך.
+5. עם מסלול מוגדר, לך בעיקול אמיתי: באנר פנייה מ־120 מ׳, רטט
+   ב־35 מ׳; הפעל הנחיה קולית ושמע את הפנייה.
+6. תפריט ← אבחון ומוכנות: צלם מסך; הרץ בדיקת קול.
+7. שביל מיובא ← מקומות ← ״טען מקומות מהרשת (Overpass)״.
 
-1. פתח את האפליקציה (עוד בלי בקשת הרשאה). המפה ושביל ישראל אמורים
-   להופיע; אם האריחים ריקים, בדוק אינטרנט.
-2. הקש על שם השביל, עבור לשביל קטן (למשל הבשור) ובחזרה. נסה את כפתור
-   השכבות: רגילה / טופוגרפית / תצלום אוויר.
-3. הקש על הכרטיס התחתון ← **הוסף נקודה** ← הקש פעמיים על המפה
-   להתחלה וסיום. הכרטיס אמור להראות מרחק כולל והסיכות אמורות להופיע.
-4. צא החוצה. לחץ **התחל ניטור**. קרא את ההסבר, לחץ המשך, אשר מיקום
-   מדויק, בחר **״תמיד״** כש־iOS שואלת, ואשר התראות.
-5. לך על השביל/לידו: הסטייה אמורה להישאר קטנה. התרחק מעבר לסף
-   (ברירת מחדל 50 מטר): אחרי אישור אמורה להגיע התראת סטייה עם חץ
-   וכיוון חזרה.
-6. נעל את המסך, הישאר מחוץ לשביל למשך מרווח התזכורת (ברירת מחדל
-   2 דקות): אמורה להגיע תזכורת חוזרת.
-7. חזור לשביל: אישור ״חזרת לשביל״. לחץ **עצור ניטור**.
+### רישוי
 
-שלח בחזרה: צילום של כל שגיאת Xcode, מה המפה/הכרטיס הראו, והאם
-ההתראה והתזכורת הגיעו עם מסך נעול.
-
-### נתונים ובטיחות
-
-- נשמר על האייפון בלבד: שביל נבחר, נקודות מסלול וסף לכל שביל, הגדרות
-  (שכבה, צליל/רטט/תזכורת), מושב קצב. מחיקת האפליקציה מוחקת את הנתונים.
-- המיקום שלך משמש רק במכשיר ולא נשלח לשום מקום. אין חשבון, אין
-  אנליטיקה, אין שרת שלנו.
-- רשת: רק עמוד המפה טוען אריחים/שמות ב־https מ־
-  `tiles.openfreemap.org`, `israelhiking.osm.org.il`,
-  `tile.opentopomap.org` ו־`server.arcgisonline.com` (Esri). אין קוד
-  רשת אחר; חפש בקוד ה־Swift את `URLSession` — אין כזה.
-- הרשאות: מיקום (בזמן ניטור) והתראות (התראות סטייה). שום דבר אחר.
-- ה־zip מכיל קוד Swift קריא, MapLibre JS/CSS מובנה (רישיונות בתוך
-  `OnTheMap/Resources/Map/`), נתוני שבילים בטקסט ואייקון. אין קבצי
-  הרצה, אין סקריפטים, אין שלבי בנייה שמריצים פקודות, ואין הורדת
-  חבילות בפתיחה ראשונה של Xcode. אפשר לסרוק באנטי־וירוס ולקרוא כל
-  קובץ. אי אפשר להבטיח 100%, אבל אין שום דבר נסתר שירוץ במק מלבד
-  Xcode שמקמפל Swift.
-- נתוני המפה והשבילים מבוססי OpenStreetMap (שמור ייחוס). בדוק רישיונות
-  לפני כל פרסום מסחרי/App Store, כולל תנאי תצלום האוויר.
+נתוני שבילים ומקומות מבוססים במידה רבה על OpenStreetMap
+(© OpenStreetMap contributors, ODbL); הסברי נקודות מפתח עשויים
+להתבסס על ויקיפדיה; תצלום אוויר עשוי לדרוש רישיון מסחרי נפרד.
+בדוק ייחוס ורישוי לפני פרסום מסחרי או ב־App Store. ל־MapLibre
+ולתוסף RTL-text נשמרים הרישיונות המצורפים.

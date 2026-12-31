@@ -18,6 +18,12 @@ struct TrailSavedState: Codable, Sendable {
     /// Per-trail line colour (Phase 2); nil = default orange.
     /// Optional so Phase 1 saved JSON still decodes.
     var colorHex: String? = nil
+    // Phase 2b additions (optional, old JSON still decodes).
+    var activityId: String? = nil
+    /// True when thresholdM was picked by hand; it then wins over the
+    /// activity default even when equal to it.
+    var thresholdManual: Bool? = nil
+    var calibration: TrailCalibration? = nil
 }
 
 struct AppSettings: Codable, Sendable {
@@ -32,12 +38,18 @@ struct AppSettings: Codable, Sendable {
     var showPlaces: Bool = true
     var showKeyPoints: Bool = true
     var recordTrack: Bool = true
+    // Phase 2b: voice guidance (Android default off), voice language
+    // (nil = follow UI language), turn vibration (Android default on).
+    var voiceGuidance: Bool = false
+    var voiceLanguage: String? = nil
+    var turnVibrate: Bool = true
 
     init() {}
 
     private enum CodingKeys: String, CodingKey {
         case selectedTrailId, baseMode, headingUp, soundOn, vibrateOn
         case repeatMinutes, showPlaces, showKeyPoints, recordTrack
+        case voiceGuidance, voiceLanguage, turnVibrate
     }
 
     init(from decoder: Decoder) throws {
@@ -59,6 +71,12 @@ struct AppSettings: Codable, Sendable {
             forKey: .showKeyPoints) ?? true
         recordTrack = try c.decodeIfPresent(Bool.self,
             forKey: .recordTrack) ?? true
+        voiceGuidance = try c.decodeIfPresent(Bool.self,
+            forKey: .voiceGuidance) ?? false
+        voiceLanguage = try c.decodeIfPresent(String.self,
+            forKey: .voiceLanguage)
+        turnVibrate = try c.decodeIfPresent(Bool.self,
+            forKey: .turnVibrate) ?? true
     }
 }
 

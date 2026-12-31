@@ -667,12 +667,44 @@ struct PlacesSheet: View {
                        isOn: Binding(
                            get: { model.settings.showPlaces },
                            set: { model.setShowPlaces($0) }))
+                if !model.isBuiltinActive {
+                    Button {
+                        model.fetchImportedPlaces()
+                    } label: {
+                        HStack {
+                            if model.fetchingPlaces {
+                                ProgressView()
+                            }
+                            Text(model.fetchingPlaces
+                                 ? L10n.t("טוען מקומות…",
+                                          "Loading places…")
+                                 : L10n.t("טען מקומות מהרשת (Overpass)",
+                                          "Load places online (Overpass)"))
+                                .font(.body.bold())
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                        }
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 48)
+                        .background(Palette.green,
+                                    in: RoundedRectangle(cornerRadius: 14))
+                    }
+                    .disabled(model.fetchingPlaces)
+                    Text(L10n.t(
+                        "שולח את קו המסלול ל־Overpass (OpenStreetMap) ומחזיר מקומות עם שמות עד כק״מ מהמסלול. נשמר במכשיר.",
+                        "Sends the route line to Overpass (OpenStreetMap) and returns named places within about 1 km. Stored on device."))
+                        .font(.caption)
+                        .foregroundStyle(Palette.secondary)
+                    if let message = model.placesFetchMessage {
+                        Text(message)
+                            .font(.subheadline.bold())
+                            .foregroundStyle(Palette.secondary)
+                    }
+                }
                 if model.places.isEmpty {
-                    Text(model.isBuiltinActive
-                         ? L10n.t("אין מקומות לשביל הזה.",
-                                  "No places for this trail.")
-                         : L10n.t("למסלול מיובא המקומות ייטענו בשלב הבא.",
-                                  "Places for imported routes come in the next phase."))
+                    Text(L10n.t("אין מקומות לשביל הזה.",
+                                "No places for this trail."))
                         .font(.body)
                         .foregroundStyle(Palette.secondary)
                 }
@@ -747,6 +779,9 @@ struct PlaceDetailSheet: View {
                         TrailMath.haversineM(fix, place.coord)))
                     .foregroundStyle(Palette.secondary)
             }
+            ExternalLinksRow(
+                coord: place.coord,
+                name: place.displayName(hebrew: L10n.isHebrew))
             Spacer(minLength: 0)
         }
         .padding(20)
@@ -862,6 +897,7 @@ struct KeyPointDetailSheet: View {
                     Link(point.sourceDisplayName, destination: url)
                         .font(.subheadline)
                 }
+                ExternalLinksRow(coord: point.coord, name: point.nameHe)
                 if !L10n.isHebrew {
                     Text(L10n.t("", "Key point texts are in Hebrew."))
                         .font(.caption)

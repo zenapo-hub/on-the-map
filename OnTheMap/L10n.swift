@@ -141,8 +141,8 @@ enum L10n {
     static var locationDenied: String { t("המיקום חסום", "Location is blocked") }
     static var openIOSSettings: String { t("פתח הגדרות iOS", "Open iOS Settings") }
     static var locationExplanation: String {
-        t("כדי להתריע כשסטית מהשביל גם כשהמסך כבוי, האפליקציה צריכה מיקום מדויק ורשות מיקום ״תמיד״. המיקום נשאר על האייפון ולא נשלח לשום מקום.",
-          "To alert you when you leave the trail even with the screen off, the app needs precise location and \"Always\" location permission. Your location stays on the iPhone and is never sent anywhere.")
+        t("כדי להתריע כשסטית מהשביל גם כשהמסך כבוי, האפליקציה צריכה מיקום מדויק ורשות מיקום ״תמיד״. המיקום המדויק נשאר על האייפון; חיפוש מקומות שולח רק שם ואזור כללי.",
+          "To alert you when you leave the trail even with the screen off, the app needs precise location and \"Always\" location permission. Precise location stays on the iPhone; place search sends only a name and a coarse area.")
     }
     static var notificationExplanation: String {
         t("התראות משמשות רק להתראת סטייה מהשביל ולחזרה לשביל בזמן ניטור.",
@@ -153,8 +153,8 @@ enum L10n {
 
     // About / Phase 1 limits
     static var phase1Note: String {
-        t("גרסת iPhone שלב 2: מפה, שבילים, ניטור סטייה, נקודות מסלול, מפות לא־מקוונות, ייבוא/ייצוא GPX, הקלטות, פרופיל גובה, מקומות ונקודות מפתח. חיפוש מקומות, קישורי Google/Waze, כיול והנחיה קולית יגיעו בהמשך.",
-          "iPhone Phase 2: map, trails, deviation monitoring, route points, offline maps, GPX import/export, recordings, elevation profile, places and key points. Place search, Google/Waze links, calibration and voice guidance come later.")
+        t("גרסת iPhone שלב 2: מפה, שבילים, ניטור סטייה, נקודות מסלול, מפות לא־מקוונות, GPX, הקלטות, גובה, מקומות ונקודות מפתח, חיפוש מקומות וקישורי Google/Waze, כיול ״אני על השביל״, פניות והנחיה קולית, סוגי פעילות ואבחון. חיפוש נשלח ל־Nominatim עם אזור כללי; מקומות למסלול מיובא נטענים מ־Overpass רק בלחיצה.",
+          "iPhone Phase 2: map, trails, deviation monitoring, route points, offline maps, GPX, recordings, elevation, places and key points, place search and Google/Waze links, \"I am on the trail\" calibration, turn and voice guidance, activity profiles and diagnostics. Search goes to Nominatim with a coarse area; imported-route places load from Overpass only on tap.")
     }
     static var attribution: String {
         t("נתוני מפה, שבילים ומקומות: © OpenStreetMap contributors · OpenFreeMap · Israel Hiking Map · OpenTopoMap · Esri. הסברי נקודות מפתח עשויים להתבסס על ויקיפדיה. מנוע מפה: MapLibre.",

@@ -28,7 +28,8 @@ struct RawFix: Sendable {
 struct GpsFilter {
     static let goodAccuracyM = 50.0
     static let maxAccuracyM = 100.0
-    private static let maxSpeedMps = ActivityDefaults.gpsBaseSpeedMps
+    /// Plausibility base speed, set from the activity profile.
+    var baseSpeedMps = ActivityDefaults.gpsBaseSpeedMps
     private static let baseAllowanceM = 60.0
     private static let accCapM = 50.0
     private static let confirmFixes = 3
@@ -37,14 +38,14 @@ struct GpsFilter {
     private var lastAccepted: RawFix?
     private var pending: [RawFix] = []
     private var lastSeen: Date = .distantPast
-    private var acceptedSpeedMps = GpsFilter.maxSpeedMps
+    private var acceptedSpeedMps = ActivityDefaults.gpsBaseSpeedMps
     private(set) var lastDecision = ""
 
     mutating func reset() {
         lastAccepted = nil
         pending = []
         lastSeen = .distantPast
-        acceptedSpeedMps = Self.maxSpeedMps
+        acceptedSpeedMps = baseSpeedMps
         lastDecision = ""
     }
 
@@ -63,7 +64,7 @@ struct GpsFilter {
 
     private func plausibleFromAccepted(_ f: RawFix) -> Bool {
         guard let last = lastAccepted else { return false }
-        var speed = Self.maxSpeedMps
+        var speed = baseSpeedMps
         if f.time.timeIntervalSince(last.time) <= Self.pendingMaxAgeSec {
             speed = max(speed, min(45.0, acceptedSpeedMps * 1.5))
         }
@@ -145,7 +146,7 @@ struct GpsFilter {
         if !pending.isEmpty, let lastPending = pending.last {
             let trajectory = consistentTrajectory(candidate: lastPending, f)
             let consistentWithPending =
-                Self.plausible(lastPending, f, speedMps: Self.maxSpeedMps)
+                Self.plausible(lastPending, f, speedMps: baseSpeedMps)
                 || TrailMath.haversineM(lastPending.coord, f.coord) <= 100
                 || trajectory
             let backToAccepted = lastAccepted != nil && plausibleFromAccepted(f)
@@ -248,6 +249,20 @@ final class AppModel: NSObject, ObservableObject {
     /// GPX import/export failure shown as an alert inside the
     /// library sheet (a banner would hide behind the sheet).
     @Published var gpxErrorMessage: String?
+    // Phase 2b state
+    @Published private(set) var activityProfile: ActivityProfile = .walking
+    @Published private(set) var calibration: TrailCalibration?
+    @Published private(set) var calibrationWeight: Double = 0
+    @Published private(set) var turns: [TrailTurn] = []
+    @Published private(set) var nextTurn: TrailTurn?
+    @Published private(set) var searchPin: SearchResult?
+    @Published private(set) var searchPinCounter = 0
+    @Published private(set) var fetchingPlaces = false
+    @Published var placesFetchMessage: String?
+    var lastAcceptedFixAt: Date? { lastAcceptedAt }
+    var voiceLanguage: String {
+        settings.voiceLanguage ?? (L10n.isHebrew ? "he" : "en")
+    }
 
     struct PendingImport: Identifiable {
         let id = UUID()
@@ -275,6 +290,9 @@ final class AppModel: NSObject, ObservableObject {
     private var lastAlertAt: Date = .distantPast
     private var audioPlayer: AVAudioPlayer?
     private var lastPaceSaveAt: Date = .distantPast
+    private var alertedTurnProgress: Double?
+    private var announcedKeyPointId: String?
+    private var arrivalAnnounced = false
 
     private static let alertNotificationId = "onthemap.offtrail"
     private static let repeatNotificationId = "onthemap.offtrail.repeat"
@@ -325,12 +343,25 @@ final class AppModel: NSObject, ObservableObject {
     private func loadTrailState() {
         let saved = trailStates[activeTrailId] ?? TrailSavedState()
         routePoints = saved.routePoints
-        thresholdM = saved.thresholdM ?? ActivityDefaults.defaultThresholdM
+        activityProfile = ActivityProfile.of(saved.activityId)
+        gpsFilter.baseSpeedMps = activityProfile.gpsBaseSpeedMps
+        thresholdM = (saved.thresholdManual == true ? saved.thresholdM : nil)
+            ?? saved.thresholdM ?? activityProfile.defaultThresholdM
+        calibration = saved.calibration.flatMap {
+            $0.trailId == activeTrailId && !$0.expired(now: Date())
+                ? $0 : nil
+        }
+        calibrationWeight = 0
+        alertedTurnProgress = nil
+        announcedKeyPointId = nil
+        arrivalAnnounced = false
         trailColorHex = libraryTrail?.colorHex
             ?? saved.colorHex ?? TrailColors.defaultHex
         recomputeRoute()
         if !monitoring {
-            snapshot = computedRoute.map { PaceEngine.staticSnapshot(route: $0) }
+            snapshot = computedRoute.map {
+                PaceEngine.staticSnapshot(route: $0,
+                                          profile: activityProfile) }
                 ?? RouteSnapshot()
         }
     }
@@ -339,8 +370,9 @@ final class AppModel: NSObject, ObservableObject {
         var saved = trailStates[activeTrailId] ?? TrailSavedState()
         saved.routePoints = routePoints
         saved.hasStoredPoints = true
-        saved.thresholdM = thresholdM == ActivityDefaults.defaultThresholdM
-            ? nil : thresholdM
+        saved.thresholdM = thresholdM
+        saved.activityId = activityProfile.id
+        saved.calibration = calibration
         saved.colorHex = trailColorHex == TrailColors.defaultHex
             ? nil : trailColorHex
         trailStates[activeTrailId] = saved
@@ -349,6 +381,11 @@ final class AppModel: NSObject, ObservableObject {
 
     private func recomputeRoute() {
         computedRoute = RouteComputer.compute(points: routePoints, geometry: geometry)
+        turns = computedRoute.map {
+            TurnEngine.turns(coords: $0.path.coords, cumM: $0.path.cumM)
+        } ?? []
+        nextTurn = nil
+        alertedTurnProgress = nil
         if let route = computedRoute {
             routePoints = route.points
         }
@@ -438,10 +475,11 @@ final class AppModel: NSObject, ObservableObject {
                     geometry: geometry),
                 geometry: geometry)
         } else {
-            // Imported trails: places fetching is Phase 2b (Android
-            // loads them online via Overpass); key points come from
-            // GPX waypoints on import in a later phase.
-            places = []
+            // Imported trails: places fetched online via Overpass
+            // (Places sheet button), stored on device afterwards.
+            places = TrailAnnotation.annotatingAlongTrail(
+                OverpassPlaces.loadStored(trailId: activeTrailId),
+                geometry: geometry)
             keyPoints = []
         }
         refreshAnnotationJSON()
@@ -722,7 +760,158 @@ final class AppModel: NSObject, ObservableObject {
 
     func setThreshold(_ metres: Int) {
         thresholdM = metres
+        var saved = trailStates[activeTrailId] ?? TrailSavedState()
+        saved.thresholdManual = true
+        trailStates[activeTrailId] = saved
         saveTrailState()
+    }
+
+    /// Back to the activity default threshold for this trail.
+    func resetThresholdToActivityDefault() {
+        var saved = trailStates[activeTrailId] ?? TrailSavedState()
+        saved.thresholdManual = false
+        trailStates[activeTrailId] = saved
+        thresholdM = activityProfile.defaultThresholdM
+        saveTrailState()
+    }
+
+    var thresholdIsManual: Bool {
+        trailStates[activeTrailId]?.thresholdManual == true
+            || (trailStates[activeTrailId]?.thresholdM != nil
+                && thresholdM != activityProfile.defaultThresholdM)
+    }
+
+    func setActivityProfile(_ profile: ActivityProfile) {
+        let wasManual = thresholdIsManual
+        activityProfile = profile
+        gpsFilter.baseSpeedMps = profile.gpsBaseSpeedMps
+        if !wasManual {
+            thresholdM = profile.defaultThresholdM
+        }
+        saveTrailState()
+        if !monitoring, let route = computedRoute {
+            snapshot = PaceEngine.staticSnapshot(route: route,
+                                                 profile: profile)
+        }
+        DiagLog.log("activity profile \(profile.id) trail \(activeTrailId)")
+    }
+
+    // MARK: Calibration ("I am on the trail")
+
+    /// Calibrate from the current fix. Refused beyond 75 m (Android).
+    func calibrateNow() {
+        guard hasFix, let fix = fixCoord, let nearest = nearestCoord,
+              !deviationM.isNaN else {
+            showBanner(L10n.t("אין מיקום מדויק עדיין",
+                              "No accurate location yet"))
+            return
+        }
+        // deviationM may already include an old calibration; measure
+        // the raw offset from the mapped line again.
+        let raw = geometry.nearest(to: fix)
+        guard let rawPoint = raw.point else { return }
+        _ = nearest
+        if raw.distanceM > TrailCalibration.maxOffsetM {
+            showBanner(L10n.t(
+                "רחוק מדי מהשביל לכיול (מעל 75 מטר)",
+                "Too far from the trail to calibrate (over 75 m)"))
+            return
+        }
+        calibration = TrailCalibration.fromFix(
+            trailId: activeTrailId, fix: fix, nearest: rawPoint,
+            now: Date())
+        calibrationWeight = 1
+        saveTrailState()
+        DiagLog.log("calibration set offset "
+            + String(format: "%.0f", calibration?.offsetM ?? 0) + " m")
+        showBanner(L10n.t("הכיול נשמר — אתה על השביל",
+                          "Calibration saved — you are on the trail"))
+    }
+
+    func clearCalibration() {
+        calibration = nil
+        calibrationWeight = 0
+        saveTrailState()
+        DiagLog.log("calibration cleared")
+        showBanner(L10n.t("הכיול בוטל", "Calibration cleared"))
+    }
+
+    // MARK: Search pin + imported places
+
+    func showSearchResult(_ result: SearchResult) {
+        searchPin = result
+        searchPinCounter += 1
+    }
+
+    func clearSearchPin() {
+        searchPin = nil
+        searchPinCounter += 1
+    }
+
+    func addSearchResultAsRoutePoint(_ result: SearchResult) {
+        addRoutePoint(at: result.coord)
+        if let index = routePoints.indices.min(by: {
+            TrailMath.haversineM(routePoints[$0].coord, result.coord)
+                < TrailMath.haversineM(routePoints[$1].coord, result.coord)
+        }), !result.name.isEmpty {
+            routePoints[index].name = result.name
+            saveTrailState()
+            recomputeRoute()
+        }
+    }
+
+    func fetchImportedPlaces() {
+        guard libraryTrail != nil, !fetchingPlaces else { return }
+        fetchingPlaces = true
+        placesFetchMessage = nil
+        let trailId = activeTrailId
+        let polylines = geometry.polylines
+        let geo = geometry
+        Task { @MainActor [weak self] in
+            do {
+                let found = try await OverpassPlaces.fetch(
+                    polylines: polylines, geometry: geo)
+                OverpassPlaces.store(found, trailId: trailId)
+                guard let self else { return }
+                self.fetchingPlaces = false
+                if self.activeTrailId == trailId {
+                    self.loadAnnotations()
+                }
+                self.placesFetchMessage = L10n.t(
+                    "נטענו \(found.count) מקומות",
+                    "Loaded \(found.count) places")
+                DiagLog.log("overpass places \(found.count) for \(trailId)")
+            } catch {
+                guard let self else { return }
+                self.fetchingPlaces = false
+                self.placesFetchMessage = L10n.t(
+                    "טעינת המקומות נכשלה — בדוק חיבור לאינטרנט",
+                    "Loading places failed — check internet connection")
+                DiagLog.log("overpass places failed")
+            }
+        }
+    }
+
+    // MARK: Voice settings
+
+    func setVoiceGuidance(_ on: Bool) {
+        settings.voiceGuidance = on
+        Persistence.saveSettings(settings)
+    }
+
+    func setVoiceLanguage(_ language: String) {
+        settings.voiceLanguage = language
+        Persistence.saveSettings(settings)
+    }
+
+    func setTurnVibrate(_ on: Bool) {
+        settings.turnVibrate = on
+        Persistence.saveSettings(settings)
+    }
+
+    func speakGuidance(_ text: String) {
+        guard settings.voiceGuidance, !text.isEmpty else { return }
+        VoiceGuide.shared.speak(text, language: voiceLanguage)
     }
 
     func addRoutePoint(at tapped: Coord) {
@@ -735,7 +924,9 @@ final class AppModel: NSObject, ObservableObject {
         recomputeRoute()
         saveTrailState()
         if !monitoring {
-            snapshot = computedRoute.map { PaceEngine.staticSnapshot(route: $0) }
+            snapshot = computedRoute.map {
+                PaceEngine.staticSnapshot(route: $0,
+                                          profile: activityProfile) }
                 ?? RouteSnapshot()
         }
         pickingPoint = false
@@ -747,7 +938,9 @@ final class AppModel: NSObject, ObservableObject {
         saveTrailState()
         recomputeRoute()
         if !monitoring {
-            snapshot = computedRoute.map { PaceEngine.staticSnapshot(route: $0) }
+            snapshot = computedRoute.map {
+                PaceEngine.staticSnapshot(route: $0,
+                                          profile: activityProfile) }
                 ?? RouteSnapshot()
         }
     }
@@ -948,6 +1141,7 @@ final class AppModel: NSObject, ObservableObject {
         if CLLocationManager.headingAvailable() {
             locationManager.startUpdatingHeading()
         }
+        DiagLog.log("monitoring started trail \(activeTrailId) profile \(activityProfile.id)")
         showBanner(L10n.monitoringStarted)
     }
 
@@ -973,8 +1167,11 @@ final class AppModel: NSObject, ObservableObject {
         gpsStale = false
         cancelRepeatNotification()
         Persistence.savePaceSession(paceSession)
-        snapshot = computedRoute.map { PaceEngine.staticSnapshot(route: $0) }
+        snapshot = computedRoute.map {
+                PaceEngine.staticSnapshot(route: $0,
+                                          profile: activityProfile) }
             ?? RouteSnapshot()
+        DiagLog.log("monitoring stopped")
         showBanner(L10n.monitoringOff)
     }
 
@@ -1041,7 +1238,16 @@ final class AppModel: NSObject, ObservableObject {
            recorder.onFix(RecordedFix(rawFix: fix, ele: fix.altitudeM)) {
             refreshLiveRecordedJSON()
         }
-        let nearest = geometry.nearest(to: fix.coord)
+        var nearest = geometry.nearest(to: fix.coord)
+        if let calibration, calibration.trailId == activeTrailId {
+            let applied = calibration.apply(fix: fix.coord,
+                                            nearest: nearest,
+                                            now: fix.time)
+            nearest = applied.nearest
+            calibrationWeight = applied.weight
+        } else {
+            calibrationWeight = 0
+        }
         hasFix = true
         gpsSearching = false
         gpsStale = false
@@ -1063,7 +1269,10 @@ final class AppModel: NSObject, ObservableObject {
             let sig = PaceEngine.signature(trailId: activeTrailId, points: routePoints)
             snapshot = PaceEngine.onFix(route: route, signature: sig,
                                         session: &paceSession,
-                                        lat: fix.lat, lon: fix.lon, now: fix.time)
+                                        lat: fix.lat, lon: fix.lon,
+                                        now: fix.time,
+                                        profile: activityProfile)
+            updateTurnGuidance(route: route)
             if fix.time.timeIntervalSince(lastPaceSaveAt) > 15 {
                 lastPaceSaveAt = fix.time
                 Persistence.savePaceSession(paceSession)
@@ -1110,6 +1319,60 @@ final class AppModel: NSObject, ObservableObject {
         // the approximation.
         locationManager.distanceFilter = status == .deviated ? 0
             : (status == .approaching ? 3 : 5)
+    }
+
+    /// Turn banner/vibration/voice, key-point and arrival voice
+    /// (Android TurnEngine + VoiceGuide). Fires once per turn.
+    private func updateTurnGuidance(route: ComputedRoute) {
+        guard snapshot.progressKnown, !snapshot.farFromRoute else {
+            nextTurn = nil
+            return
+        }
+        let progress = snapshot.doneM
+        nextTurn = TurnEngine.nextTurn(turns, progressM: progress)
+        if let turn = nextTurn {
+            let distance = turn.progressM - progress
+            if monitoring, distance <= TurnEngine.alertDistanceM,
+               distance > -10, alertedTurnProgress != turn.progressM {
+                alertedTurnProgress = turn.progressM
+                if settings.turnVibrate {
+                    // Right = one long pulse, left = two short
+                    // (Android patternFor), approximated with haptics.
+                    let generator = UIImpactFeedbackGenerator(style: .heavy)
+                    generator.impactOccurred()
+                    if turn.direction < 0 {
+                        DispatchQueue.main.asyncAfter(
+                            deadline: .now() + 0.3) {
+                            UIImpactFeedbackGenerator(style: .heavy)
+                                .impactOccurred()
+                        }
+                    }
+                }
+                speakGuidance(VoiceGuide.turnText(
+                    direction: turn.direction,
+                    distanceM: max(0, distance), fork: turn.isFork,
+                    hebrew: voiceLanguage == "he"))
+                DiagLog.log("turn alert dir \(turn.direction) at "
+                    + String(format: "%.0f", turn.progressM))
+            }
+        }
+        if monitoring, settings.voiceGuidance {
+            if let kp = keyPoints.first(where: {
+                guard let along = $0.alongTrailM else { return false }
+                let ahead = along - progress
+                return ahead > 0 && ahead <= 50
+            }), announcedKeyPointId != kp.id {
+                announcedKeyPointId = kp.id
+                speakGuidance(VoiceGuide.simpleText(
+                    kind: "keypoint", hebrew: voiceLanguage == "he"))
+            }
+            if !arrivalAnnounced, snapshot.remainM <= 30,
+               route.totalM > 100 {
+                arrivalAnnounced = true
+                speakGuidance(VoiceGuide.simpleText(
+                    kind: "arrival", hebrew: voiceLanguage == "he"))
+            }
+        }
     }
 
     /// First over-threshold fix: confirm after 6 s even if no second
@@ -1162,6 +1425,11 @@ final class AppModel: NSObject, ObservableObject {
         }
         if !isRepeat {
             scheduleRepeatNotification()
+            speakGuidance(VoiceGuide.deviationText(
+                deviationM: deviationM, bearingDeg: bearingToTrail,
+                hebrew: voiceLanguage == "he"))
+            DiagLog.log("off-trail alert deviation "
+                + String(format: "%.0f", deviationM) + " m")
         }
     }
 
@@ -1176,6 +1444,9 @@ final class AppModel: NSObject, ObservableObject {
         if settings.vibrateOn {
             UINotificationFeedbackGenerator().notificationOccurred(.success)
         }
+        speakGuidance(VoiceGuide.simpleText(
+            kind: "back", hebrew: voiceLanguage == "he"))
+        DiagLog.log("back on trail")
     }
 
     private func postNotification(id: String, title: String, body: String, sound: Bool) {

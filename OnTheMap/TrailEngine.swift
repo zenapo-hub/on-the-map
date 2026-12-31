@@ -55,9 +55,9 @@ struct BuiltinTrail: Identifiable, Hashable, Sendable {
     }
 }
 
-/// Walking activity defaults (Android ActivityProfile.WALKING).
-/// Phase 1 is walking-only; running/cycling profiles arrive with the
-/// per-trail activity picker in a later phase.
+/// Walking activity defaults (Android ActivityProfile.WALKING),
+/// kept for the GPS filter's initial value; per-trail profiles are
+/// ActivityProfile in Phase2b.swift.
 enum ActivityDefaults {
     static let defaultThresholdM = 50
     static let expectedPaceKmh = 4.0
@@ -767,7 +767,8 @@ enum PaceEngine {
     /// Feed one accepted fix. Mutates the session; returns the snapshot.
     static func onFix(route: ComputedRoute, signature: String,
                       session: inout PaceSession,
-                      lat: Double, lon: Double, now: Date) -> RouteSnapshot {
+                      lat: Double, lon: Double, now: Date,
+                      profile: ActivityProfile = .walking) -> RouteSnapshot {
         var snap = RouteSnapshot()
         snap.defined = true
         snap.totalM = route.totalM
@@ -789,23 +790,26 @@ enum PaceEngine {
                                   lastFixTime: now)
         } else {
             let dt = max(1.0, now.timeIntervalSince(session.lastFixTime))
-            let maxDelta = ActivityDefaults.maxProgressSpeedMps * dt + 15
+            let maxDelta = profile.maxProgressSpeedMps * dt + 15
             let clamped = max(session.smoothProgressM - maxDelta,
                               min(session.smoothProgressM + maxDelta, rawProgress))
             session.smoothProgressM += 0.7 * (clamped - session.smoothProgressM)
             session.lastFixTime = now
         }
-        fill(route: route, session: session, now: now, snap: &snap)
+        fill(route: route, session: session, now: now, snap: &snap,
+             profile: profile)
         return snap
     }
 
-    static func staticSnapshot(route: ComputedRoute) -> RouteSnapshot {
+    static func staticSnapshot(route: ComputedRoute,
+                               profile: ActivityProfile = .walking)
+        -> RouteSnapshot {
         var snap = RouteSnapshot()
         snap.defined = true
         snap.totalM = route.totalM
         snap.remainM = route.totalM
         if route.totalM > 0 {
-            let hours = (route.totalM / 1000.0) / ActivityDefaults.expectedPaceKmh
+            let hours = (route.totalM / 1000.0) / profile.expectedPaceKmh
             snap.etaDate = Date().addingTimeInterval(hours * 3600)
             snap.etaIsEstimate = true
         }
@@ -813,7 +817,8 @@ enum PaceEngine {
     }
 
     private static func fill(route: ComputedRoute, session: PaceSession,
-                             now: Date, snap: inout RouteSnapshot) {
+                             now: Date, snap: inout RouteSnapshot,
+                             profile: ActivityProfile) {
         snap.progressKnown = true
         let done = max(0, min(route.totalM, session.smoothProgressM))
         snap.doneM = done
@@ -829,11 +834,10 @@ enum PaceEngine {
         let doneSinceAnchor = done - session.anchorProgressM
         let elapsed = now.timeIntervalSince(session.anchorTime)
         var pace: Double? = nil
-        if doneSinceAnchor >= ActivityDefaults.minProgressForPaceM
-            && elapsed >= ActivityDefaults.minElapsedForPaceSec && elapsed > 0 {
+        if doneSinceAnchor >= profile.minProgressForPaceM
+            && elapsed >= profile.minElapsedForPaceSec && elapsed > 0 {
             let candidate = (doneSinceAnchor / 1000.0) / (elapsed / 3600.0)
-            if candidate >= ActivityDefaults.minPaceKmh
-                && candidate <= ActivityDefaults.maxPaceKmh {
+            if profile.paceSane(candidate) {
                 pace = candidate
             }
         }
@@ -844,7 +848,7 @@ enum PaceEngine {
             snap.etaDate = now.addingTimeInterval(hours * 3600)
             snap.etaIsEstimate = false
         } else {
-            let hours = (snap.remainM / 1000.0) / ActivityDefaults.expectedPaceKmh
+            let hours = (snap.remainM / 1000.0) / profile.expectedPaceKmh
             snap.etaDate = now.addingTimeInterval(hours * 3600)
             snap.etaIsEstimate = true
         }
