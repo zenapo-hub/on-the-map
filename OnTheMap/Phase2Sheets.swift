@@ -32,7 +32,7 @@ struct Phase2Header: View {
         HStack(spacing: 12) {
             Image(systemName: systemImage)
                 .font(.system(size: 18, weight: .semibold))
-                .foregroundStyle(Palette.dark)
+                .foregroundStyle(Palette.onTint)
                 .frame(width: 42, height: 42)
                 .background(Palette.tint, in: Circle())
             Text(title)
@@ -66,9 +66,10 @@ private func phase2Button(_ title: String, systemImage: String? = nil,
             }
         }
         .font(.body.bold())
-        .foregroundStyle(filled ? .white : Palette.dark)
+        .foregroundStyle(filled ? .white : Palette.onTint)
         .lineLimit(1)
-        .minimumScaleFactor(0.8)
+        .minimumScaleFactor(0.7)
+        .padding(.horizontal, 10)
         .frame(maxWidth: .infinity)
         .frame(height: 50)
         .background(filled ? Palette.green : Palette.tint,
@@ -115,8 +116,12 @@ private func formatDate(_ date: Date) -> String {
 
 struct LibraryTrailsSection: View {
     @EnvironmentObject private var model: AppModel
-    @Binding var showImporter: Bool
-    @Binding var shareItem: ShareItem?
+    // Import/share presentations are owned here, inside the library
+    // sheet that triggers them. In v0.2.0 they hung off the root
+    // view and SwiftUI never presented them over the open sheet.
+    @State private var showImporter = false
+    @State private var importName = ""
+    @State private var shareItem: ShareItem?
     @State private var renameTarget: LibraryTrail?
     @State private var renameText = ""
     @State private var deleteTarget: LibraryTrail?
@@ -127,6 +132,16 @@ struct LibraryTrailsSection: View {
             Text(L10n.t("השבילים שלי", "My trails"))
                 .font(.headline)
                 .foregroundStyle(Palette.text)
+                .alert(L10n.t("GPX", "GPX"),
+                       isPresented: Binding(
+                           get: { model.gpxErrorMessage != nil },
+                           set: { if !$0 { model.gpxErrorMessage = nil } })) {
+                    Button(L10n.t("אישור", "OK"), role: .cancel) {
+                        model.gpxErrorMessage = nil
+                    }
+                } message: {
+                    Text(model.gpxErrorMessage ?? "")
+                }
             if model.library.trails.isEmpty {
                 Text(L10n.t("עדיין אין שבילים מיובאים או מוקלטים.",
                             "No imported or recorded trails yet."))
@@ -149,9 +164,42 @@ struct LibraryTrailsSection: View {
                     }
                 }
             }
+            .fileImporter(isPresented: $showImporter,
+                          allowedContentTypes: [.gpxType, .xml, .data],
+                          allowsMultipleSelection: false) { result in
+                switch result {
+                case .success(let urls):
+                    if let url = urls.first,
+                       model.stageGpxImport(url: url) {
+                        importName = model.pendingImport?.suggestedName ?? ""
+                    }
+                case .failure(let error):
+                    // Cancelling the picker is not an error.
+                    if (error as? CocoaError)?.code != .userCancelled {
+                        model.gpxErrorMessage = L10n.t(
+                            "לא הצלחתי לפתוח את הקובץ שנבחר.",
+                            "Could not open the selected file.")
+                    }
+                }
+            }
+            .alert(L10n.t("שם השביל המיובא", "Imported trail name"),
+                   isPresented: Binding(
+                       get: { model.pendingImport != nil },
+                       set: { if !$0 { model.cancelGpxImport() } })) {
+                TextField(L10n.t("שם", "Name"), text: $importName)
+                Button(L10n.t("ייבא", "Import")) {
+                    model.confirmGpxImport(name: importName)
+                }
+                Button(L10n.cancel, role: .cancel) {
+                    model.cancelGpxImport()
+                }
+            }
             Text(L10n.t("צבע השביל הפעיל", "Active trail colour"))
                 .font(.subheadline.bold())
                 .foregroundStyle(Palette.text)
+                .sheet(item: $shareItem) { item in
+                    ShareSheet(url: item.url)
+                }
             HStack(spacing: 8) {
                 ForEach(Array(TrailColors.palette.enumerated()),
                         id: \.offset) { index, hex in
@@ -466,7 +514,8 @@ struct OfflineSheet: View {
 
 struct RecordingsSheet: View {
     @EnvironmentObject private var model: AppModel
-    @Binding var shareItem: ShareItem?
+    @State private var shareItem: ShareItem?
+    @State private var exportError: String?
     @State private var addTarget: RecordingMeta?
     @State private var addName = ""
 
@@ -476,12 +525,25 @@ struct RecordingsSheet: View {
                 Phase2Header(title: L10n.t("הקלטות מסלול",
                                            "Track recordings"),
                              systemImage: "record.circle")
+                    .sheet(item: $shareItem) { item in
+                        ShareSheet(url: item.url)
+                    }
                 Divider().overlay(Palette.divider)
                 Text(L10n.t(
                     "ההקלטה מתחילה אוטומטית עם הניטור (אפשר לכבות בהגדרות) ונשמרת נקודה־נקודה על האייפון.",
                     "Recording starts automatically with monitoring (can be turned off in Settings) and is saved point by point on the iPhone."))
                     .font(.subheadline)
                     .foregroundStyle(Palette.secondary)
+                    .alert(L10n.t("GPX", "GPX"),
+                           isPresented: Binding(
+                               get: { exportError != nil },
+                               set: { if !$0 { exportError = nil } })) {
+                        Button(L10n.t("אישור", "OK"), role: .cancel) {
+                            exportError = nil
+                        }
+                    } message: {
+                        Text(exportError ?? "")
+                    }
                 if model.recordings.isEmpty {
                     Text(L10n.t("עדיין אין הקלטות.",
                                 "No recordings yet."))
@@ -546,6 +608,9 @@ struct RecordingsSheet: View {
                 smallButton(L10n.t("ייצוא GPX", "Export GPX")) {
                     if let url = model.makeRecordingExportFile(meta) {
                         shareItem = ShareItem(url: url)
+                    } else {
+                        exportError = L10n.t("ייצוא GPX נכשל",
+                                             "GPX export failed")
                     }
                 }
                 smallButton(L10n.t("הוסף כשביל", "Add as trail")) {
@@ -574,12 +639,13 @@ struct RecordingsSheet: View {
         Button(action: action) {
             Text(title)
                 .font(.subheadline.bold())
-                .foregroundStyle(Palette.dark)
+                .foregroundStyle(Palette.onTint)
                 .lineLimit(1)
-                .minimumScaleFactor(0.75)
+                .minimumScaleFactor(0.7)
+                .padding(.horizontal, 6)
                 .frame(maxWidth: .infinity)
                 .frame(height: 40)
-                .background(.white,
+                .background(Palette.tint,
                             in: RoundedRectangle(cornerRadius: 12))
         }
     }
@@ -589,7 +655,7 @@ struct RecordingsSheet: View {
 
 struct PlacesSheet: View {
     @EnvironmentObject private var model: AppModel
-    @Environment(\.dismiss) private var dismiss
+    @State private var detailPlace: TrailPlace?
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 8) {
@@ -612,15 +678,11 @@ struct PlacesSheet: View {
                 }
                 ForEach(sortedPlaces) { place in
                     Button {
-                        dismiss()
-                        DispatchQueue.main.asyncAfter(
-                            deadline: .now() + 0.4) {
-                            model.selectedPlace = place
-                        }
+                        detailPlace = place
                     } label: {
                         HStack(spacing: 12) {
                             Image(systemName: place.sfSymbolName)
-                                .foregroundStyle(Palette.dark)
+                                .foregroundStyle(Palette.onTint)
                                 .frame(width: 40, height: 40)
                                 .background(Palette.tint, in: Circle())
                             VStack(alignment: .leading, spacing: 2) {
@@ -647,6 +709,11 @@ struct PlacesSheet: View {
             .padding(20)
         }
         .presentationDetents([.large])
+        .sheet(item: $detailPlace) { place in
+            PlaceDetailSheet(place: place)
+                .environment(\.layoutDirection,
+                             L10n.isHebrew ? .rightToLeft : .leftToRight)
+        }
     }
 
     private var sortedPlaces: [TrailPlace] {
@@ -689,7 +756,7 @@ struct PlaceDetailSheet: View {
 
 struct KeyPointsSheet: View {
     @EnvironmentObject private var model: AppModel
-    @Environment(\.dismiss) private var dismiss
+    @State private var detailPoint: KeyPoint?
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 8) {
@@ -709,11 +776,7 @@ struct KeyPointsSheet: View {
                 ForEach(Array(sortedPoints.enumerated()),
                         id: \.element.id) { index, point in
                     Button {
-                        dismiss()
-                        DispatchQueue.main.asyncAfter(
-                            deadline: .now() + 0.4) {
-                            model.selectedKeyPoint = point
-                        }
+                        detailPoint = point
                     } label: {
                         HStack(spacing: 12) {
                             Image(systemName: point.hasQuestion
@@ -745,6 +808,11 @@ struct KeyPointsSheet: View {
             .padding(20)
         }
         .presentationDetents([.large])
+        .sheet(item: $detailPoint) { point in
+            KeyPointDetailSheet(point: point)
+                .environment(\.layoutDirection,
+                             L10n.isHebrew ? .rightToLeft : .leftToRight)
+        }
     }
 
     private var sortedPoints: [KeyPoint] {
@@ -779,7 +847,7 @@ struct KeyPointDetailSheet: View {
                     if answerRevealed, let answer = point.answerHe {
                         Text(answer)
                             .font(.body)
-                            .foregroundStyle(Palette.dark)
+                            .foregroundStyle(Palette.onTint)
                             .padding(12)
                             .background(Palette.tint,
                                         in: RoundedRectangle(cornerRadius: 14))

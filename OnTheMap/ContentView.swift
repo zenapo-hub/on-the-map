@@ -14,10 +14,28 @@ enum Palette {
     static let orange = Color(red: 0.937, green: 0.424, blue: 0.000)     // #EF6C00
     static let red = Color(red: 0.780, green: 0.157, blue: 0.157)        // #C62828
     static let dark = Color(red: 0.106, green: 0.263, blue: 0.153)       // #1B4332
-    static let text = Color(red: 0.078, green: 0.149, blue: 0.110)       // #14261C
-    static let secondary = Color(red: 0.373, green: 0.447, blue: 0.404)  // #5F7267
-    static let divider = Color(red: 0.886, green: 0.918, blue: 0.890)    // #E2EAE3
-    static let tint = Color(red: 0.910, green: 0.937, blue: 0.914)       // #E8EFE9
+    // Sheet colours follow the system appearance: fixed dark-green
+    // text on the black dark-mode sheet was nearly unreadable
+    // (v0.2.0 device screenshot). `onLight` stays fixed for the
+    // always-white map controls; `onTint` is the foreground that
+    // sits on `tint` backgrounds in either appearance.
+    static let text = dynamic(light: Color(red: 0.078, green: 0.149, blue: 0.110),
+                              dark: Color(red: 0.910, green: 0.949, blue: 0.918))
+    static let onLight = Color(red: 0.078, green: 0.149, blue: 0.110)    // #14261C
+    static let secondary = dynamic(light: Color(red: 0.373, green: 0.447, blue: 0.404),
+                                   dark: Color(red: 0.663, green: 0.741, blue: 0.690))
+    static let divider = dynamic(light: Color(red: 0.886, green: 0.918, blue: 0.890),
+                                 dark: Color(red: 0.200, green: 0.275, blue: 0.227))
+    static let tint = dynamic(light: Color(red: 0.910, green: 0.937, blue: 0.914),
+                              dark: Color(red: 0.133, green: 0.220, blue: 0.169))
+    static let onTint = dynamic(light: Color(red: 0.106, green: 0.263, blue: 0.153),
+                                dark: Color(red: 0.647, green: 0.839, blue: 0.655))
+
+    private static func dynamic(light: Color, dark: Color) -> Color {
+        Color(UIColor { trait in
+            trait.userInterfaceStyle == .dark ? UIColor(dark) : UIColor(light)
+        })
+    }
     static let cardDark = Color(red: 0.071, green: 0.149, blue: 0.106)   // #12261B
     static let onTrail = Color(red: 0.506, green: 0.780, blue: 0.518)    // #81C784
     static let warning = Color(red: 1.000, green: 0.714, blue: 0.302)    // #FFB74D
@@ -29,14 +47,32 @@ enum Palette {
 struct ContentView: View {
     @EnvironmentObject private var model: AppModel
     @State private var sheet: SheetKind?
-    @State var showImporter = false
-    @State var importName = ""
-    @State var shareItem: ShareItem?
 
     var body: some View {
         ZStack {
             TrailMapView(model: model)
                 .ignoresSafeArea()
+                // Detail sheet for map taps, hosted on the map view
+                // itself. Presentations must not pile up on the root
+                // view: in v0.2.0 the file importer, import alert,
+                // share sheet, detail sheets and permission sheet
+                // all hung off ContentView next to the main sheet,
+                // and SwiftUI presented none of them from inside an
+                // already-open sheet ("Add from GPX file" did
+                // nothing). Each presentation now lives on the view
+                // that triggers it.
+                .sheet(item: mapDetail) { detail in
+                    Group {
+                        switch detail {
+                        case .place(let place):
+                            PlaceDetailSheet(place: place)
+                        case .keyPoint(let point):
+                            KeyPointDetailSheet(point: point)
+                        }
+                    }
+                    .environment(\.layoutDirection,
+                                 L10n.isHebrew ? .rightToLeft : .leftToRight)
+                }
 
             VStack(spacing: 8) {
                 topBar
@@ -66,6 +102,13 @@ struct ContentView: View {
                     sideControls
                 }
                 bottomCard
+                    .sheet(isPresented: $model.showPermissionExplanation) {
+                        permissionExplanation
+                            .environment(\.layoutDirection,
+                                         L10n.isHebrew ? .rightToLeft
+                                             : .leftToRight)
+                            .interactiveDismissDisabled(true)
+                    }
             }
             .padding(.horizontal, 10)
             .padding(.top, 6)
@@ -78,51 +121,56 @@ struct ContentView: View {
                 .environment(\.layoutDirection,
                              L10n.isHebrew ? .rightToLeft : .leftToRight)
         }
-        .fileImporter(isPresented: $showImporter,
-                      allowedContentTypes: [.gpxType, .xml, .data],
-                      allowsMultipleSelection: false) { result in
-            if case .success(let urls) = result, let url = urls.first,
-               model.stageGpxImport(url: url) {
-                importName = model.pendingImport?.suggestedName ?? ""
-            }
-        }
-        .alert(L10n.t("שם השביל המיובא", "Imported trail name"),
-               isPresented: Binding(
-                   get: { model.pendingImport != nil },
-                   set: { if !$0 { model.cancelGpxImport() } })) {
-            TextField(L10n.t("שם", "Name"), text: $importName)
-            Button(L10n.t("ייבא", "Import")) {
-                model.confirmGpxImport(name: importName)
-            }
-            Button(L10n.cancel, role: .cancel) {
-                model.cancelGpxImport()
-            }
-        }
-        .sheet(item: $shareItem) { item in
-            ShareSheet(url: item.url)
-        }
-        .sheet(item: $model.selectedPlace) { place in
-            PlaceDetailSheet(place: place)
-                .environment(\.layoutDirection,
-                             L10n.isHebrew ? .rightToLeft : .leftToRight)
-        }
-        .sheet(item: $model.selectedKeyPoint) { point in
-            KeyPointDetailSheet(point: point)
-                .environment(\.layoutDirection,
-                             L10n.isHebrew ? .rightToLeft : .leftToRight)
-        }
         .onOpenURL { url in
-            if url.pathExtension.lowercased() == "gpx",
-               model.stageGpxImport(url: url) {
-                importName = model.pendingImport?.suggestedName ?? ""
+            guard url.pathExtension.lowercased() == "gpx" else { return }
+            openLibraryAndStageImport(url)
+        }
+    }
+
+    /// GPX opened from Files/Mail: the import name prompt lives in
+    /// the library sheet, so bring that sheet up first, then stage.
+    private func openLibraryAndStageImport(_ url: URL) {
+        if sheet == .trails {
+            model.stageGpxImport(url: url)
+            return
+        }
+        sheet = nil
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+            sheet = .trails
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+                model.stageGpxImport(url: url)
             }
         }
-        .sheet(isPresented: $model.showPermissionExplanation) {
-            permissionExplanation
-                .environment(\.layoutDirection,
-                             L10n.isHebrew ? .rightToLeft : .leftToRight)
-                .interactiveDismissDisabled(true)
+    }
+
+    private enum MapDetail: Identifiable {
+        case place(TrailPlace)
+        case keyPoint(KeyPoint)
+        var id: String {
+            switch self {
+            case .place(let place): return "place-" + place.id
+            case .keyPoint(let point): return "keypoint-" + point.id
+            }
         }
+    }
+
+    private var mapDetail: Binding<MapDetail?> {
+        Binding(
+            get: {
+                if let place = model.selectedPlace {
+                    return .place(place)
+                }
+                if let point = model.selectedKeyPoint {
+                    return .keyPoint(point)
+                }
+                return nil
+            },
+            set: { newValue in
+                if newValue == nil {
+                    model.selectedPlace = nil
+                    model.selectedKeyPoint = nil
+                }
+            })
     }
 
     // MARK: Top bar
@@ -137,7 +185,7 @@ struct ContentView: View {
             } label: {
                 Text(model.activeTrailName)
                     .font(.headline)
-                    .foregroundStyle(Palette.text)
+                    .foregroundStyle(Palette.onLight)
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
                     .padding(.horizontal, 14)
@@ -159,7 +207,7 @@ struct ContentView: View {
         Button(action: action) {
             Image(systemName: systemImage)
                 .font(.system(size: 17, weight: .semibold))
-                .foregroundStyle(Palette.text)
+                .foregroundStyle(Palette.onLight)
                 .frame(width: 40, height: 40)
                 .background(.white, in: Circle())
                 .shadow(color: .black.opacity(0.18), radius: 3, y: 1)
@@ -201,7 +249,7 @@ struct ContentView: View {
             } label: {
                 Image(systemName: "location.fill")
                     .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(model.follow ? Palette.blue : Palette.text)
+                    .foregroundStyle(model.follow ? Palette.blue : Palette.onLight)
                     .frame(width: 40, height: 40)
                     .background(model.follow
                                 ? Color(red: 1.0, green: 0.878, blue: 0.714)
@@ -229,7 +277,7 @@ struct ContentView: View {
             Text(L10n.directionToTrailText(distanceM: model.deviationM,
                                            bearing: model.bearingToTrail))
                 .font(.headline)
-                .foregroundStyle(Palette.text)
+                .foregroundStyle(Palette.onLight)
                 .lineLimit(2)
                 .minimumScaleFactor(0.8)
             Spacer(minLength: 0)
@@ -474,7 +522,7 @@ struct ContentView: View {
         case .settings: settingsSheet
         case .about: aboutSheet
         case .offline: OfflineSheet()
-        case .recordings: RecordingsSheet(shareItem: $shareItem)
+        case .recordings: RecordingsSheet()
         case .places: PlacesSheet()
         case .keyPoints: KeyPointsSheet()
         }
@@ -485,7 +533,7 @@ struct ContentView: View {
         HStack(spacing: 12) {
             Image(systemName: systemImage)
                 .font(.system(size: 18, weight: .semibold))
-                .foregroundStyle(Palette.dark)
+                .foregroundStyle(Palette.onTint)
                 .frame(width: 42, height: 42)
                 .background(Palette.tint, in: Circle())
             Text(title)
@@ -515,7 +563,7 @@ struct ContentView: View {
             HStack(spacing: 12) {
                 Image(systemName: systemImage)
                     .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(Palette.dark)
+                    .foregroundStyle(Palette.onTint)
                     .frame(width: 46, height: 46)
                     .background(Palette.tint, in: Circle())
                 VStack(alignment: .leading, spacing: 2) {
@@ -669,8 +717,7 @@ struct ContentView: View {
                     }
                     .buttonStyle(.plain)
                 }
-                LibraryTrailsSection(showImporter: $showImporter,
-                                     shareItem: $shareItem)
+                LibraryTrailsSection()
             }
             .padding(20)
         }
@@ -707,7 +754,7 @@ struct ContentView: View {
             HStack(spacing: 12) {
                 Image(systemName: systemImage)
                     .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(Palette.dark)
+                    .foregroundStyle(Palette.onTint)
                     .frame(width: 46, height: 46)
                     .background(Palette.tint, in: Circle())
                 VStack(alignment: .leading, spacing: 2) {
@@ -818,7 +865,7 @@ struct ContentView: View {
                     } label: {
                         Text(L10n.resetPace)
                             .font(.body.bold())
-                            .foregroundStyle(Palette.dark)
+                            .foregroundStyle(Palette.onTint)
                             .lineLimit(1)
                             .minimumScaleFactor(0.8)
                             .frame(maxWidth: .infinity)
@@ -951,7 +998,7 @@ struct ContentView: View {
                 } label: {
                     Text(L10n.openIOSSettings)
                         .font(.body.bold())
-                        .foregroundStyle(Palette.dark)
+                        .foregroundStyle(Palette.onTint)
                         .frame(maxWidth: .infinity)
                         .frame(height: 48)
                         .background(Palette.tint,
@@ -1036,7 +1083,7 @@ struct ContentView: View {
             } label: {
                 Text(L10n.notNow)
                     .font(.body.bold())
-                    .foregroundStyle(Palette.dark)
+                    .foregroundStyle(Palette.onTint)
                     .frame(maxWidth: .infinity)
                     .frame(height: 48)
                     .background(Palette.tint,

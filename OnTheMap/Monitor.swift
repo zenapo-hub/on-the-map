@@ -245,6 +245,9 @@ final class AppModel: NSObject, ObservableObject {
     @Published private(set) var dynamicCacheBytes: Int64 = 0
     @Published private(set) var downloadProgress: (done: Int, total: Int)?
     @Published var pendingImport: PendingImport?
+    /// GPX import/export failure shown as an alert inside the
+    /// library sheet (a banner would hide behind the sheet).
+    @Published var gpxErrorMessage: String?
 
     struct PendingImport: Identifiable {
         let id = UUID()
@@ -516,8 +519,9 @@ final class AppModel: NSObject, ObservableObject {
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         guard let text = try? String(contentsOf: url, encoding: .utf8),
               let parsed = Gpx.parse(text) else {
-            showBanner(L10n.t("ייבוא נכשל: קובץ GPX לא תקין",
-                              "Import failed: not a valid GPX file"))
+            gpxErrorMessage = L10n.t(
+                "ייבוא נכשל: קובץ GPX לא תקין",
+                "Import failed: not a valid GPX file")
             return false
         }
         let suggested = parsed.name
@@ -536,7 +540,7 @@ final class AppModel: NSObject, ObservableObject {
             elevations: pending.parsed.elevations, source: .gpx,
             fallbackName: L10n.t("מסלול GPX מיובא",
                                  "Imported GPX route")) else {
-            showBanner(L10n.t("ייבוא נכשל", "Import failed"))
+            gpxErrorMessage = L10n.t("ייבוא נכשל", "Import failed")
             return
         }
         selectLibraryTrail(lib)
@@ -568,7 +572,8 @@ final class AppModel: NSObject, ObservableObject {
             try text.write(to: url, atomically: true, encoding: .utf8)
             return url
         } catch {
-            showBanner(L10n.t("ייצוא GPX נכשל", "GPX export failed"))
+            gpxErrorMessage = L10n.t("ייצוא GPX נכשל",
+                                     "GPX export failed")
             return nil
         }
     }
@@ -607,7 +612,6 @@ final class AppModel: NSObject, ObservableObject {
                 .write(to: url, atomically: true, encoding: .utf8)
             return url
         } catch {
-            showBanner(L10n.t("ייצוא GPX נכשל", "GPX export failed"))
             return nil
         }
     }
